@@ -8,13 +8,14 @@ const RUN_TIMEOUT = parseInt(process.env.RUN_TIMEOUT_MS ?? '30000');
 interface RunOptions {
   tool: string;
   mergeStderr?: boolean;
+  shell?: boolean;
 }
 
 function runProcess(cmd: string, args: string[], timeout: number, opts: RunOptions): Promise<string> {
   return new Promise((resolve) => {
     const child = spawn(cmd, args, {
       cwd: WORK_DIR,
-      shell: true,
+      shell: opts.shell ?? true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
@@ -59,8 +60,9 @@ export function runAgy(prompt: string): Promise<string> {
 }
 
 export function runShell(command: string): Promise<string> {
-  // Pass full command string; shell: true lets the OS shell parse it
-  return runProcess(command, [], RUN_TIMEOUT, { tool: '指令', mergeStderr: true });
+  // Use PowerShell directly (shell: false) for proper UTF-8 output on Windows
+  const psCmd = `$OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ${command}`;
+  return runProcess('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psCmd], RUN_TIMEOUT, { tool: '指令', mergeStderr: true, shell: false });
 }
 
 export function runGit(args: string): Promise<string> {

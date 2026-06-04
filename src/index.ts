@@ -15,8 +15,8 @@ const client = new messagingApi.MessagingApiClient({ channelAccessToken: CHANNEL
 const app = express();
 
 app.post('/webhook', express.raw({ type: '*/*' }), (req, res) => {
-  const signature = req.headers['x-line-signature'] as string;
-  if (!validateSignature(req.body as Buffer, CHANNEL_SECRET, signature)) {
+  const signature = req.headers['x-line-signature'];
+  if (!signature || !validateSignature(req.body as Buffer, CHANNEL_SECRET, signature as string)) {
     res.sendStatus(400);
     return;
   }
