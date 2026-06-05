@@ -1,9 +1,50 @@
 import { spawn } from 'child_process';
+import * as pty from 'node-pty';
 
 const WORK_DIR = process.env.WORK_DIR ?? process.cwd();
 const CLAUDE_TIMEOUT = parseInt(process.env.CLAUDE_TIMEOUT_MS ?? '120000');
 const AGY_TIMEOUT = parseInt(process.env.AGY_TIMEOUT_MS ?? '120000');
 const RUN_TIMEOUT = parseInt(process.env.RUN_TIMEOUT_MS ?? '30000');
+
+// Matches standard + private-mode VT100 sequences (e.g. \x1b[?25h, \x1b[?9001h)
+const ANSI_RE = /\x1b\[[\x20-\x3F]*[\x40-\x7E]|\x1b\].*?\x07|\x1b[()][AB012]|\x1b[ABCDHIJMNORSTYZ\\^_]|\r/g;
+
+function stripAnsi(s: string): string {
+  return s.replace(ANSI_RE, '').trim();
+}
+
+// For CLI tools that require a real TTY (WriteConsole API: claude, agy)
+function runWithPty(cmd: string, args: string[], timeout: number, toolName: string): Promise<string> {
+  return new Promise((resolve) => {
+    const proc = pty.spawn(cmd, args, {
+      name: 'xterm-color',
+      cols: 220,
+      rows: 50,
+      cwd: WORK_DIR,
+      env: process.env as Record<string, string>,
+    });
+
+    let output = '';
+    let timedOut = false;
+
+    proc.onData((data) => { output += data; });
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      proc.kill();
+    }, timeout);
+
+    proc.onExit(({ exitCode }) => {
+      clearTimeout(timer);
+      if (timedOut) {
+        resolve(`[${toolName} 執行逾時（${timeout}ms）]`);
+        return;
+      }
+      const clean = stripAnsi(output);
+      resolve(exitCode === 0 ? (clean || '（無輸出）') : `[${toolName} 執行失敗 exit ${exitCode}]\n${clean}`);
+    });
+  });
+}
 
 interface RunOptions {
   tool: string;
@@ -11,6 +52,7 @@ interface RunOptions {
   shell?: boolean;
 }
 
+// For regular shell commands (run, git) — pipe-based, no PTY needed
 function runProcess(cmd: string, args: string[], timeout: number, opts: RunOptions): Promise<string> {
   return new Promise((resolve) => {
     const child = spawn(cmd, args, {
@@ -31,8 +73,6 @@ function runProcess(cmd: string, args: string[], timeout: number, opts: RunOptio
 
     const timer = setTimeout(() => {
       timedOut = true;
-      // child.kill() on Windows doesn't kill the full process tree;
-      // use taskkill /F /T to force-kill all child processes
       if (child.pid) {
         spawn('taskkill', ['/F', '/T', '/PID', String(child.pid)], { shell: false, stdio: 'ignore' });
       } else {
@@ -57,21 +97,33 @@ function runProcess(cmd: string, args: string[], timeout: number, opts: RunOptio
   });
 }
 
+function resolveCmd(name: string): string {
+  // node-pty on Windows doesn't resolve PATH the same way cmd.exe does;
+  // use 'where' to get the full path at startup
+  const { execSync } = require('child_process');
+  try {
+    return execSync(`where ${name}`, { encoding: 'utf8' }).trim().split('\n')[0].trim();
+  } catch {
+    return name;
+  }
+}
+
+const CLAUDE_BIN = resolveCmd('claude');
+const AGY_BIN = resolveCmd('agy');
+
 export function runClaude(prompt: string): Promise<string> {
-  return runProcess('claude', ['-p', prompt], CLAUDE_TIMEOUT, { tool: 'claude' });
+  return runWithPty(CLAUDE_BIN, ['-p', prompt], CLAUDE_TIMEOUT, 'claude');
 }
 
 export function runAgy(prompt: string): Promise<string> {
-  return runProcess('agy', [prompt], AGY_TIMEOUT, { tool: 'agy' });
+  return runWithPty(AGY_BIN, ['-p', prompt], AGY_TIMEOUT, 'agy');
 }
 
 export function runShell(command: string): Promise<string> {
-  // Use PowerShell directly (shell: false) for proper UTF-8 output on Windows
   const psCmd = `$OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ${command}`;
   return runProcess('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psCmd], RUN_TIMEOUT, { tool: '指令', mergeStderr: true, shell: false });
 }
 
 export function runGit(args: string): Promise<string> {
-  // Pass as full string so shell handles any quoting in the args
   return runProcess(`git ${args}`, [], RUN_TIMEOUT, { tool: 'git', mergeStderr: true });
 }
