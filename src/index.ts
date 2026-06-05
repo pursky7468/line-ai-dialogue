@@ -7,7 +7,31 @@ import { route } from './command-router';
 const PORT = parseInt(process.env.PORT ?? '3000');
 const CHANNEL_SECRET = process.env.LINE_CHANNEL_SECRET!;
 const CHANNEL_TOKEN = process.env.LINE_CHANNEL_ACCESS_TOKEN!;
-const MAX_LENGTH = 4000;
+const MAX_CHUNK = 4000;
+const MAX_CHUNKS = 5; // LINE push API limit per call
+
+function splitOutput(text: string): string[] {
+  if (text.length <= MAX_CHUNK) return [text];
+  const chunks: string[] = [];
+  let pos = 0;
+  while (pos < text.length && chunks.length < MAX_CHUNKS) {
+    const end = pos + MAX_CHUNK;
+    if (end >= text.length) {
+      chunks.push(text.slice(pos));
+      break;
+    }
+    const slice = text.slice(pos, end);
+    const lastNL = slice.lastIndexOf('\n');
+    const cutLen = lastNL > MAX_CHUNK / 2 ? lastNL : MAX_CHUNK;
+    chunks.push(text.slice(pos, pos + cutLen));
+    pos += cutLen;
+    while (pos < text.length && text[pos] === '\n') pos++;
+  }
+  if (pos < text.length && chunks.length > 0) {
+    chunks[chunks.length - 1] += '\n...[訊息過長，已截斷]';
+  }
+  return chunks;
+}
 
 function log(level: 'INFO' | 'WARN' | 'ERROR', msg: string) {
   const ts = new Date().toISOString().replace('T', ' ').slice(0, 19);
@@ -63,16 +87,13 @@ async function handleEvent(event: LineTextMessageEvent) {
   const start = Date.now();
   const result = await route(text);
   const elapsed = ((Date.now() - start) / 1000).toFixed(1);
-  const output =
-    result.length > MAX_LENGTH
-      ? result.slice(0, MAX_LENGTH) + '\n...[輸出過長，已截斷]'
-      : result;
+  const chunks = splitOutput(result);
 
-  log('INFO', `DONE >> ${elapsed}s | ${output.slice(0, 80).replace(/\n/g, '↵')}`);
+  log('INFO', `DONE >> ${elapsed}s | ${chunks[0].slice(0, 80).replace(/\n/g, '↵')}`);
 
   await client.pushMessage({
     to: userId,
-    messages: [{ type: 'text', text: output }],
+    messages: chunks.map(c => ({ type: 'text' as const, text: c })),
   });
 }
 

@@ -5,7 +5,10 @@
   "scripts": {
     "start": "tsx src/index.ts",
     "dev": "tsx watch src/index.ts",
-    "tunnel": "cloudflared tunnel --url http://localhost:3000"
+    "tunnel": "cloudflared tunnel --url http://localhost:3000",
+    "test:t1-1": "tsx tests/t1-1-pty-baseline.ts",
+    "test:t1-2": "tsx tests/t1-2-pty-agy.ts",
+    "test:t1-2:full": "tsx tests/t1-2-pty-agy.ts \"幫我確認claude指令是否可以正常執行\""
   },
   "keywords": [],
   "author": "",
