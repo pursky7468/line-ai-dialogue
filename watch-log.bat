@@ -1,6 +1,6 @@
 @echo off
-chcp 65001 > nul
-title LINE Bot - Live Log
-echo Watching server log... (Ctrl+C to stop)
-echo.
-powershell -NoProfile -Command "Get-Content '%TEMP%\line-server.log' -Wait -Tail 30"
+powershell.exe -NoProfile -NoExit -Command ^
+  "$Host.UI.RawUI.WindowTitle = 'LINE Bot - Live Log';" ^
+  "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8;" ^
+  "$OutputEncoding = [System.Text.Encoding]::UTF8;" ^
+  "Get-Content \"$env:TEMP\line-server.log\" -Wait -Tail 30 -Encoding UTF8"
