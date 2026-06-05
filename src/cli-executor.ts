@@ -31,7 +31,13 @@ function runProcess(cmd: string, args: string[], timeout: number, opts: RunOptio
 
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill();
+      // child.kill() on Windows doesn't kill the full process tree;
+      // use taskkill /F /T to force-kill all child processes
+      if (child.pid) {
+        spawn('taskkill', ['/F', '/T', '/PID', String(child.pid)], { shell: false, stdio: 'ignore' });
+      } else {
+        child.kill();
+      }
     }, timeout);
 
     child.on('close', (code: number | null) => {
