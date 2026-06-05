@@ -18,8 +18,6 @@ import * as pty from 'node-pty';
 }());
 
 const WORK_DIR = process.env.WORK_DIR ?? process.cwd();
-const CLAUDE_TIMEOUT = parseInt(process.env.CLAUDE_TIMEOUT_MS ?? '120000');
-const AGY_TIMEOUT = parseInt(process.env.AGY_TIMEOUT_MS ?? '120000');
 const RUN_TIMEOUT = parseInt(process.env.RUN_TIMEOUT_MS ?? '30000');
 
 // Matches standard + private-mode VT100 sequences (e.g. \x1b[?25h, \x1b[?9001h)
@@ -43,8 +41,10 @@ function filterAgyToolCalls(output: string): string {
   return core || output;
 }
 
-// For CLI tools that require a real TTY (WriteConsole API: claude, agy)
-function runWithPty(cmd: string, args: string[], timeout: number, toolName: string): Promise<string> {
+// For CLI tools that require a real TTY (WriteConsole API: claude, agy).
+// No hard timeout — runs until the process exits. The PID poller detects exit
+// because ConPTY on Windows does not reliably send EOF to the master side.
+function runWithPty(cmd: string, args: string[], toolName: string): Promise<string> {
   return new Promise((resolve) => {
     const proc = pty.spawn(cmd, args, {
       name: 'xterm-color',
@@ -56,44 +56,27 @@ function runWithPty(cmd: string, args: string[], timeout: number, toolName: stri
 
     let output = '';
     let settled = false;
-    // Tracks what triggered proc.kill(): 'pid-poll' = process exited naturally,
-    // 'timeout' = hard timeout fired. null = onExit fired without any kill.
-    let killedBy: 'pid-poll' | 'timeout' | null = null;
 
     const settle = (result: string) => {
       if (settled) return;
       settled = true;
-      clearTimeout(hardTimer);
       clearInterval(pidPoller);
       resolve(result);
     };
 
     proc.onData((data) => { output += data; });
 
-    // ConPTY on Windows does not reliably send EOF when the child process exits,
-    // so onExit never fires naturally. Poll the PID; when the child disappears,
-    // force-kill the PTY master so onExit triggers and we return the output promptly.
     const pid = proc.pid;
     const pidPoller = setInterval(() => {
       try {
         process.kill(pid, 0); // throws ESRCH when process no longer exists
       } catch {
-        killedBy = killedBy ?? 'pid-poll';
-        proc.kill();
+        proc.kill(); // force PTY cleanup so onExit fires
       }
     }, 1000);
 
-    const hardTimer = setTimeout(() => {
-      killedBy = killedBy ?? 'timeout';
-      proc.kill();
-    }, timeout);
-
     proc.onExit(({ exitCode }) => {
       const clean = stripAnsi(output);
-      if (killedBy === 'timeout') {
-        settle(`[${toolName} 執行逾時（${timeout}ms）]`);
-        return;
-      }
       settle(exitCode === 0 ? (clean || '（無輸出）') : `[${toolName} 執行失敗 exit ${exitCode}]\n${clean}`);
     });
   });
@@ -173,14 +156,14 @@ export function runClaude(prompt: string): Promise<string> {
   const [cmd, args] = CLAUDE.wrap
     ? ['cmd.exe', ['/c', CLAUDE.cmd, '-p', prompt]]
     : [CLAUDE.cmd, ['-p', prompt]];
-  return runWithPty(cmd, args, CLAUDE_TIMEOUT, 'claude');
+  return runWithPty(cmd, args, 'claude');
 }
 
 export function runAgy(prompt: string): Promise<string> {
   const [cmd, args] = AGY.wrap
     ? ['cmd.exe', ['/c', AGY.cmd, '-p', prompt]]
     : [AGY.cmd, ['-p', prompt]];
-  return runWithPty(cmd, args, AGY_TIMEOUT, 'agy').then(filterAgyToolCalls);
+  return runWithPty(cmd, args, 'agy').then(filterAgyToolCalls);
 }
 
 export function runShell(command: string): Promise<string> {
