@@ -97,26 +97,37 @@ function runProcess(cmd: string, args: string[], timeout: number, opts: RunOptio
   });
 }
 
-function resolveCmd(name: string): string {
-  // node-pty on Windows doesn't resolve PATH the same way cmd.exe does;
-  // use 'where' to get the full path at startup
+function resolveCmd(name: string): { cmd: string; wrap: boolean } {
   const { execSync } = require('child_process');
   try {
-    return execSync(`where ${name}`, { encoding: 'utf8' }).trim().split('\n')[0].trim();
+    // Prefer .cmd path (Windows batch) over extensionless path
+    const lines = execSync(`where ${name}`, { encoding: 'utf8' })
+      .trim().split('\n').map((l: string) => l.trim());
+    const cmdPath = lines.find((l: string) => l.toLowerCase().endsWith('.cmd'));
+    const exePath = lines.find((l: string) => l.toLowerCase().endsWith('.exe'));
+    if (cmdPath) return { cmd: cmdPath, wrap: true };   // .cmd → needs cmd.exe /c
+    if (exePath) return { cmd: exePath, wrap: false };  // .exe → spawn directly
+    return { cmd: lines[0], wrap: true };
   } catch {
-    return name;
+    return { cmd: name, wrap: true };
   }
 }
 
-const CLAUDE_BIN = resolveCmd('claude');
-const AGY_BIN = resolveCmd('agy');
+const CLAUDE = resolveCmd('claude');
+const AGY = resolveCmd('agy');
 
 export function runClaude(prompt: string): Promise<string> {
-  return runWithPty(CLAUDE_BIN, ['-p', prompt], CLAUDE_TIMEOUT, 'claude');
+  const [cmd, args] = CLAUDE.wrap
+    ? ['cmd.exe', ['/c', CLAUDE.cmd, '-p', prompt]]
+    : [CLAUDE.cmd, ['-p', prompt]];
+  return runWithPty(cmd, args, CLAUDE_TIMEOUT, 'claude');
 }
 
 export function runAgy(prompt: string): Promise<string> {
-  return runWithPty(AGY_BIN, ['-p', prompt], AGY_TIMEOUT, 'agy');
+  const [cmd, args] = AGY.wrap
+    ? ['cmd.exe', ['/c', AGY.cmd, '-p', prompt]]
+    : [AGY.cmd, ['-p', prompt]];
+  return runWithPty(cmd, args, AGY_TIMEOUT, 'agy');
 }
 
 export function runShell(command: string): Promise<string> {
