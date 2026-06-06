@@ -2,13 +2,13 @@ import 'dotenv/config';
 import express from 'express';
 import { validateSignature, messagingApi } from '@line/bot-sdk';
 import { checkAllowedUserIds, isAllowed } from './uid-guard';
-import { route } from './command-router';
+import { route, RouteResult } from './command-router';
 
 const PORT = parseInt(process.env.PORT ?? '3000');
 const CHANNEL_SECRET = process.env.LINE_CHANNEL_SECRET!;
 const CHANNEL_TOKEN = process.env.LINE_CHANNEL_ACCESS_TOKEN!;
 const MAX_CHUNK = 4000;
-const MAX_CHUNKS = 5; // LINE push API limit per call
+const MAX_CHUNKS = 5;
 
 function splitOutput(text: string): string[] {
   if (text.length <= MAX_CHUNK) return [text];
@@ -31,6 +31,30 @@ function splitOutput(text: string): string[] {
     chunks[chunks.length - 1] += '\n...[訊息過長，已截斷]';
   }
   return chunks;
+}
+
+function buildMessages(chunks: string[], result: RouteResult): messagingApi.Message[] {
+  return chunks.map((c, i) => {
+    const isLast = i === chunks.length - 1;
+    const msg: messagingApi.TextMessage = { type: 'text', text: c };
+
+    if (isLast && result.agent) {
+      msg.quickReply = {
+        items: [
+          {
+            type: 'action',
+            action: { type: 'message', label: '🔄 改由 Claude', text: '/switch claude' },
+          },
+          {
+            type: 'action',
+            action: { type: 'message', label: '🔄 改由 Agy', text: '/switch agy' },
+          },
+        ],
+      };
+    }
+
+    return msg;
+  });
 }
 
 function log(level: 'INFO' | 'WARN' | 'ERROR', msg: string) {
@@ -85,15 +109,15 @@ async function handleEvent(event: LineTextMessageEvent) {
   });
 
   const start = Date.now();
-  const result = await route(text);
+  const result = await route(text, userId);
   const elapsed = ((Date.now() - start) / 1000).toFixed(1);
-  const chunks = splitOutput(result);
+  const chunks = splitOutput(result.text);
 
-  log('INFO', `DONE >> ${elapsed}s | ${chunks[0].slice(0, 80).replace(/\n/g, '↵')}`);
+  log('INFO', `DONE >> ${elapsed}s | agent=${result.agent ?? 'n/a'} | ${chunks[0].slice(0, 80).replace(/\n/g, '↵')}`);
 
   await client.pushMessage({
     to: userId,
-    messages: chunks.map(c => ({ type: 'text' as const, text: c })),
+    messages: buildMessages(chunks, result),
   });
 }
 

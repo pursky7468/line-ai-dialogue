@@ -1,39 +1,110 @@
-import { runClaude, runAgy, runShell, runGit } from './cli-executor';
+import { runClaude, runAgy, runShell, runGit, runRestart } from './cli-executor';
+import { classify } from './intent-classifier';
+import {
+  addRound,
+  checkOverflow,
+  buildSummaryPrompt,
+  setSummaryContext,
+  consumeSummaryContext,
+  setLastMessage,
+  getLastMessage,
+  getRecentAgents,
+} from './session-store';
+
+export interface RouteResult {
+  text: string;
+  agent?: 'claude' | 'agy';
+}
 
 const HELP_TEXT = `可用指令：
-/claude <prompt> — 執行 Claude CLI
-/agy <prompt>    — 執行 Agy CLI
+/claude <prompt> — 強制由 Claude CLI 處理
+/agy <prompt>    — 強制由 Agy CLI 處理
 /run <指令>      — 執行 shell 指令
 /git <指令>      — 執行 git 指令
-/help            — 顯示此說明`;
+/restart         — 重啟伺服器與 tunnel
+/help            — 顯示此說明
 
-export async function route(text: string): Promise<string> {
+無前綴訊息將自動路由到適合的 agent（以 [由 X 處理] 標示）。
+收到自動路由回覆後可使用 Quick Reply 按鈕切換 agent。`;
+
+async function callAgent(userId: string, agent: 'claude' | 'agy', prompt: string): Promise<string> {
+  const roundsToSummarize = checkOverflow(userId);
+  if (roundsToSummarize) {
+    const summary = await runClaude(buildSummaryPrompt(roundsToSummarize));
+    setSummaryContext(userId, summary);
+  }
+  const context = consumeSummaryContext(userId);
+  const fullPrompt = context ? `# 對話歷史摘要\n\n${context}\n\n---\n\n${prompt}` : prompt;
+  return agent === 'agy' ? runAgy(fullPrompt) : runClaude(fullPrompt);
+}
+
+export async function route(text: string, userId: string): Promise<RouteResult> {
   const trimmed = text.trim();
 
-  if (!trimmed.startsWith('/')) {
-    return '未知指令，輸入 /help 查看可用指令';
+  // Layer 1: slash commands — no classification, direct dispatch
+  if (trimmed.startsWith('/')) {
+    const spaceIdx = trimmed.indexOf(' ');
+    const cmd = (spaceIdx === -1 ? trimmed.slice(1) : trimmed.slice(1, spaceIdx)).toLowerCase();
+    const args = spaceIdx === -1 ? '' : trimmed.slice(spaceIdx + 1).trim();
+
+    switch (cmd) {
+      case 'claude': {
+        if (!args) return { text: '用法：/claude <prompt>' };
+        setLastMessage(userId, args);
+        const response = await callAgent(userId, 'claude', args);
+        addRound(userId, args, 'claude', response);
+        return { text: response, agent: 'claude' };
+      }
+
+      case 'agy': {
+        if (!args) return { text: '用法：/agy <prompt>' };
+        setLastMessage(userId, args);
+        const response = await callAgent(userId, 'agy', args);
+        addRound(userId, args, 'agy', response);
+        return { text: response, agent: 'agy' };
+      }
+
+      case 'run':
+        if (!args) return { text: '用法：/run <shell 指令>' };
+        return { text: await runShell(args) };
+
+      case 'git':
+        if (!args) return { text: '用法：/git <git 指令>' };
+        return { text: await runGit(args) };
+
+      case 'switch': {
+        const target = args.toLowerCase() as 'claude' | 'agy';
+        if (target !== 'claude' && target !== 'agy') {
+          return { text: '用法：/switch claude 或 /switch agy' };
+        }
+        const lastMsg = getLastMessage(userId);
+        if (!lastMsg) return { text: '沒有可切換的上一則訊息' };
+        const result = await callAgent(userId, target, lastMsg);
+        addRound(userId, lastMsg, target, result);
+        return { text: `[由 ${target} 處理]\n${result}`, agent: target };
+      }
+
+      case 'restart':
+        return { text: await runRestart() };
+
+      case 'help':
+        return { text: HELP_TEXT };
+
+      default:
+        return { text: '未知指令，輸入 /help 查看可用指令' };
+    }
   }
 
-  const spaceIndex = trimmed.indexOf(' ');
-  const cmd = (spaceIndex === -1 ? trimmed.slice(1) : trimmed.slice(1, spaceIndex)).toLowerCase();
-  const args = spaceIndex === -1 ? '' : trimmed.slice(spaceIndex + 1).trim();
+  // Layer 2: intent classification for natural language
+  setLastMessage(userId, trimmed);
+  const recentAgents = getRecentAgents(userId);
+  const intent = classify(trimmed, recentAgents);
 
-  switch (cmd) {
-    case 'claude':
-      if (!args) return '用法：/claude <prompt>';
-      return runClaude(args);
-    case 'agy':
-      if (!args) return '用法：/agy <prompt>';
-      return runAgy(args);
-    case 'run':
-      if (!args) return '用法：/run <shell 指令>';
-      return runShell(args);
-    case 'git':
-      if (!args) return '用法：/git <git 指令>';
-      return runGit(args);
-    case 'help':
-      return HELP_TEXT;
-    default:
-      return '未知指令，輸入 /help 查看可用指令';
-  }
+  if (intent === 'git') return { text: await runGit(trimmed) };
+  if (intent === 'run') return { text: await runShell(trimmed) };
+
+  const agent = intent; // 'claude' | 'agy'
+  const response = await callAgent(userId, agent, trimmed);
+  addRound(userId, trimmed, agent, response);
+  return { text: `[由 ${agent} 處理]\n${response}`, agent };
 }

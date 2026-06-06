@@ -10,7 +10,7 @@ set TUNNEL_LOG=%TEMP%\cloudflared-tunnel.log
 
 echo [1/3] Starting webhook server...
 del "%SERVER_LOG%" 2>nul
-start "LINE-Server" /MIN cmd /c "chcp 65001 > nul && "%TSX%" src/index.ts >> "%SERVER_LOG%" 2>&1"
+start "LINE-Server" /MIN cmd /c "chcp 65001 > nul && "%TSX%" src/index.ts >> "%SERVER_LOG%" 2>&1 < nul"
 
 echo [2/3] Waiting for server to start...
 timeout /t 3 /nobreak > nul

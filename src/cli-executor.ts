@@ -1,4 +1,5 @@
 import { spawn } from 'child_process';
+import * as path from 'path';
 import * as pty from 'node-pty';
 
 // node-pty's kill() on Windows spawns conpty_console_list_agent via fork() to
@@ -161,8 +162,8 @@ export function runClaude(prompt: string): Promise<string> {
 
 export function runAgy(prompt: string): Promise<string> {
   const [cmd, args] = AGY.wrap
-    ? ['cmd.exe', ['/c', AGY.cmd, '-p', prompt]]
-    : [AGY.cmd, ['-p', prompt]];
+    ? ['cmd.exe', ['/c', AGY.cmd, prompt]]
+    : [AGY.cmd, [prompt]];
   return runWithPty(cmd, args, 'agy').then(filterAgyToolCalls);
 }
 
@@ -173,4 +174,13 @@ export function runShell(command: string): Promise<string> {
 
 export function runGit(args: string): Promise<string> {
   return runProcess(`git ${args}`, [], RUN_TIMEOUT, { tool: 'git', mergeStderr: true });
+}
+
+export function runRestart(): Promise<string> {
+  const scriptPath = path.join(WORK_DIR, 'restart.ps1');
+  spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', scriptPath, String(process.pid)], {
+    detached: true,
+    stdio: 'ignore',
+  }).unref();
+  return Promise.resolve('重啟中，約 15 秒後恢復服務...');
 }
