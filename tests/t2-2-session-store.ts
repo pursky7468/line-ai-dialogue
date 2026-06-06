@@ -14,6 +14,7 @@ const {
   getRecentAgents,
   addRound,
   checkOverflow,
+  clearRounds,
   consumeSummaryContext,
   setSummaryContext,
   clearSessionCache,
@@ -84,6 +85,7 @@ assert('before overflow: 10 rounds, no summary yet', consumeSummaryContext(uid),
 const roundsToSummarize = checkOverflow(uid);
 if (roundsToSummarize) {
   setSummaryContext(uid, `對話歷史摘要 for ${uid}`);
+  clearRounds(uid);
 }
 addRound(uid, 'overflow-trigger', 'claude', 'resp-overflow');
 

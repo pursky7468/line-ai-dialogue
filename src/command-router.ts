@@ -3,6 +3,7 @@ import { classify } from './intent-classifier';
 import {
   addRound,
   checkOverflow,
+  clearRounds,
   buildSummaryPrompt,
   setSummaryContext,
   consumeSummaryContext,
@@ -30,8 +31,13 @@ const HELP_TEXT = `可用指令：
 async function callAgent(userId: string, agent: 'claude' | 'agy', prompt: string): Promise<string> {
   const roundsToSummarize = checkOverflow(userId);
   if (roundsToSummarize) {
-    const summary = await runClaude(buildSummaryPrompt(roundsToSummarize));
-    setSummaryContext(userId, summary);
+    try {
+      const summary = await runClaude(buildSummaryPrompt(roundsToSummarize));
+      setSummaryContext(userId, summary);
+      clearRounds(userId);
+    } catch (err) {
+      console.error('[session] summary generation failed, rounds preserved:', err instanceof Error ? err.message : String(err));
+    }
   }
   const context = consumeSummaryContext(userId);
   const fullPrompt = context ? `# 對話歷史摘要\n\n${context}\n\n---\n\n${prompt}` : prompt;

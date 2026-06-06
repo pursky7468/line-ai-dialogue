@@ -123,61 +123,107 @@ Response：`{ "text": string, "agent"?: "claude" | "agy" }`
 
 ---
 
+### 測試設計規範（Agy Review 後修訂）
+
+**隔離原則**：每個測試使用獨立 userId（`T02A-{n}`、`T02B-{n}` 等），避免狀態污染。
+
+**模擬重啟方式**：呼叫 `POST /internal/test { "userId": "__ctrl__", "text": "/clear-cache" }` 清空 in-memory sessions（需實作控制 endpoint），讓下一次 `getSession()` 從 disk 重新載入，不需要真正殺 process。
+
+**驗收原則**：LLM 輸出有隨機性，不直接比對回應文字。改用 **side-channel 驗證**：
+- 驗 `cache/sessions/{userId}.rounds.json` 是否存在、內容是否正確
+- 驗 prompt 是否帶入 context（透過在 prompt 中埋入 marker 再確認 rounds 記錄）
+- LLM 輸出只做「是否有回應」的存活性驗收，不做語意斷言
+
+---
+
 ### 從會議導出的測試情境
 
 | 情境 | 描述 | 來源 |
 |------|------|------|
-| T02-A | 同 session 多輪對話：bot 應記住前文 | 架構師（rounds in-memory） |
-| T02-B | `/switch agy` 時 agy 應有對話歷史 | 工程師（switch 無 context） |
-| T02-C | 10 輪前重啟：summary 未觸發，下一輪應有 fallback | PM（restart 失憶） |
-| T02-D | 10 輪後重啟：summary 已觸發，下一輪應帶入 summary | 架構師（disk 持久化） |
-| T02-E | summary 品質：技術細節（函數名、錯誤訊息）不應在壓縮後消失 | 架構師（300字是否足夠） |
-| T02-F | userId 隔離：不同使用者 session 完全獨立 | 基本安全需求 |
+| T02-A | 同 session 多輪對話：rounds 正確累積並持久化 | 架構師 |
+| T02-B | `/switch agy` 時 prompt 帶入對話歷史 | 工程師 |
+| T02-C | 10 輪前重啟：rounds 從 disk 恢復，不失憶 | PM |
+| T02-D | 10 輪後重啟：summary 從 disk 載入並注入 prompt | 架構師 |
+| T02-E | summary 品質：技術細節不應在壓縮後消失 | 架構師 |
+| T02-F | userId 隔離：不同使用者 session 完全獨立 | 安全需求 |
+| T02-G | 臨界點：第 10 輪完成後重啟，rounds 已清空但 summary 尚未寫入 | Agy Review |
+| T02-H | 毀損快取容錯：rounds.json 損壞時優雅 fallback | Agy Review |
 
 ### 測試步驟
 
-**T02-A：短期記憶**
-1. `POST { "userId": "Umem001", "text": "請記住：我在修 T01 的 agy timeout 問題" }`
-2. `POST { "userId": "Umem001", "text": "我剛才說我在做什麼？" }`
-3. 驗收：回應包含「T01」或「agy timeout」
+> 每個測試前置：清空 `cache/sessions/` 目錄，確保無殘留狀態。
 
-**T02-B：agent 切換時的 context 延續**
-1. `POST { "userId": "Umem001", "text": "/claude runWithPty 為什麼沒有 maxMs？" }`
-2. 確認 claude 有回應
-3. `POST { "userId": "Umem001", "text": "/switch agy" }`
-4. 驗收：agy 的回應應延續討論 runWithPty / maxMs 的主題，而非從零開始
+**T02-A：rounds 持久化基線**
+- userId: `T02A-1`
+1. `POST { "userId": "T02A-1", "text": "/claude 什麼是 PTY？" }`
+2. 驗收：`cache/sessions/T02A-1.rounds.json` 存在，包含 1 筆 round，`agent: "claude"`
+3. `POST { "userId": "T02A-1", "text": "/agy 補充說明一下" }`
+4. 驗收：rounds.json 包含 2 筆，第 2 筆 `agent: "agy"`
 
-**T02-C：10 輪前重啟後的記憶**
-1. `POST { "userId": "Umem001", "text": "重要備忘：我在測試 cli-executor.ts 的 PTY timeout" }`（第 1 輪）
-2. 確認 `cache/sessions/Umem001.summary.txt` 不存在（未到 10 輪）
-3. 模擬重啟（停止並重啟 server）
-4. `POST { "userId": "Umem001", "text": "我剛才說的重要備忘是什麼？" }`
-5. 驗收（現況）：bot 不記得 → 確認問題存在
-6. 驗收（修復後）：bot 應能回想起
+**T02-B：agent 切換時 prompt 帶入 context**
+- userId: `T02B-1`
+1. `POST { "userId": "T02B-1", "text": "/claude 解釋 runWithPty" }`
+2. 驗收：rounds.json 存在，有 1 筆 claude round
+3. `POST { "userId": "T02B-1", "text": "/switch agy" }`
+4. 驗收（side-channel）：確認 rounds.json 仍有前一筆記錄（context 來源存在）
+5. 驗收（現況預期 Fail）：查看 `command-router.ts` — `callAgent` 送給 agy 的 prompt 是否包含前一輪的對話內容
 
-**T02-D：10 輪後重啟的 summary 恢復**
-1. 連續送 10 輪有意義的技術對話
-2. 確認 `cache/sessions/Umem001.summary.txt` 存在
-3. 模擬重啟
-4. `POST { "userId": "Umem001", "text": "你還記得我們在討論什麼嗎？" }`
-5. 驗收：回應應反映 summary 中的關鍵資訊
+**T02-C：10 輪前重啟後 rounds 恢復**
+- userId: `T02C-1`
+1. `POST { "userId": "T02C-1", "text": "/claude marker-alpha" }` × 3 輪
+2. 確認 `cache/sessions/T02C-1.rounds.json` 有 3 筆，`summary.txt` 不存在
+3. 模擬重啟：呼叫 `clearSessionCache()`（清空 in-memory Map）
+4. `POST { "userId": "T02C-1", "text": "/claude 繼續" }`
+5. 驗收：rounds.json 有 4 筆（3 筆舊的 + 1 筆新的）→ 代表重啟後正確從 disk 恢復
 
-**T02-E：summary 品質驗證**
-1. 在 T02-D 的 10 輪對話中，明確提及：函數名 `runWithPty`、錯誤碼 `EADDRINUSE`、分支名 `feature/timeout-fix`
-2. 觸發 summary 後，讀取 `cache/sessions/Umem001.summary.txt`
-3. 驗收：summary 應保留至少一個以上的技術細節，不應只剩抽象描述
+**T02-D：10 輪後重啟 summary 載入**
+- userId: `T02D-1`
+1. 連續送 10 輪（每輪嵌入 marker `round-N`）
+2. 觸發第 11 輪：`POST { "userId": "T02D-1", "text": "/claude round-11" }`
+3. 驗收：`cache/sessions/T02D-1.summary.txt` 存在
+4. 模擬重啟：`clearSessionCache()`
+5. 驗收：`getSession("T02D-1").summaryContext` 不為 null（從 disk 載入）
+
+**T02-E：summary 品質**
+- 承 T02-D 的 10 輪對話，內容明確包含：`runWithPty`、`EADDRINUSE`、`feature/timeout-fix`
+1. 觸發 summary 後讀取 `summary.txt`
+2. 驗收：至少包含上述 3 個技術 marker 之一（字串比對 summary 檔案，非 LLM 輸出）
 
 **T02-F：userId 隔離**
-1. `POST { "userId": "Umem001", "text": "我叫 Alice" }`
-2. `POST { "userId": "Umem002", "text": "我叫什麼名字？" }`
-3. 驗收：`Umem002` 的回應不應包含「Alice」
+1. `POST { "userId": "T02F-alice", "text": "/claude marker-alice" }`
+2. `POST { "userId": "T02F-bob", "text": "/claude 繼續" }`
+3. 驗收：`T02F-bob.rounds.json` 不包含 `marker-alice`；兩個 rounds.json 完全獨立
 
-### 共識：優先修復順序
+**T02-G：臨界點 — 壓縮中途重啟（已修復）**
+- userId: `T02G-1`
+1. 送滿 10 輪
+2. 模擬 summary 生成失敗（catch 路徑觸發）
+3. 驗收（fix 後）：`rounds.json` 仍有 10 筆記錄（clearRounds 在 catch 外，rounds 保留）
+4. 繼續送訊息，確認下次呼叫時 summary 成功生成、rounds 才清空
+5. 說明：`checkOverflow()` 現已改為純讀（不清 rounds）；`clearRounds()` 只在 `setSummaryContext()` 成功後才呼叫
 
-1. **[P0]** T02-B：agent 切換時帶入對話歷史（直接影響 `/switch` 功能可用性）
-2. **[P1]** T02-C：10 輪前重啟的 fallback（現在完全失憶）
-3. **[P2]** T02-E：summary 品質提升（技術細節保留）
-4. **[P3]** T02-D：10 輪後恢復已基本運作，驗收即可
+**T02-I：AI 壓縮失敗容錯（已修復）**
+- 對應問題：`runClaude()` 生成 summary 若拋出例外，原本 rounds 已清空但 summary 未寫入 → 資料永久遺失
+- 修復：`callAgent()` 加入 try/catch，catch 路徑中 `clearRounds()` 不執行，rounds 保留直到下次成功壓縮
+- 驗收方式（code review）：確認 `command-router.ts` 的 try/catch 結構：`setSummaryContext` 成功後才 `clearRounds`，catch 只 log error
+- 自動化測試：需 mock `runClaude` 拋出例外，目前 `/internal/test` 無此注入點 → 以 code review 為主
+
+**T02-H：毀損快取容錯**
+- userId: `T02H-1`
+1. 手動寫入損壞的 `cache/sessions/T02H-1.rounds.json`（內容為 `{invalid json`）
+2. `POST { "userId": "T02H-1", "text": "/claude 你好" }`
+3. 驗收：server 不 crash，正常回應，rounds 從空白開始（優雅 fallback）
+4. 說明：此為**已知已處理**（session-store.ts 有 try/catch），此測試為回歸驗收
+
+### 優先修復順序（Agy Round 2 Review 後更新）
+
+1. **[P0]** T02-C：10 輪前重啟恢復（基礎持久化驗收，其他測試的前提）
+2. **[P0]** T02-B：agent 切換時帶入對話歷史（直接影響 `/switch` 可用性）
+3. **[P1]** T02-D：10 輪後重啟 summary 載入（功能性驗收）
+4. **[P2]** T02-E：summary 品質（優化性，T02-D 通過後才有意義）
+5. **[驗收]** T02-G / T02-I：transactional write 問題 → ✅ 已修復（2026-06-07）
+6. **[驗收]** T02-A / T02-F / T02-H：預期 Pass，驗收即可
+7. **[低優先]** T02-J（待定）：summary.txt 亂碼文字對 LLM 的影響（檔案讀取錯誤已有 try/catch；亂碼文字載入但影響 LLM 品質）
 
 ---
 
@@ -236,10 +282,39 @@ C:\Users\User\AppData\Local\Temp\line-server.log
 | P1 | `runAgy()` 無 `maxMs` | 加入 `AGY_TIMEOUT_MS = 120_000`，傳入 `runWithPty()` | ✅ 已修復 |
 | P2 | 測試用 `-p`，production 用 `--print` | 確認 `-p` 是 `--print` 的 alias，完全等價 | ✅ 非問題 |
 | P3 | `start.bat` 每次刪 log | 改為 rotate（保留最近 3 次啟動的 log） | ✅ 已修復 |
+| P4 | `checkOverflow()` 清 rounds 後 summary 生成可能失敗 → 資料遺失 | `checkOverflow` 改為純讀（peek）；加 `clearRounds()`；`callAgent()` try/catch 確保 summary 成功後才清 | ✅ 已修復 (2026-06-07) |
 
 **P1 說明**：agy 內建 `--print-timeout`（預設 5 分鐘），但 PTY 若無法偵測 process 退出仍可能掛住。`maxMs: 120_000` 作為雙重保險，確保 2 分鐘內一定有回應或逾時訊息。
 
 **P3 說明**：`start.bat` 改為 rename 舊 log 為 `.1`、`.2`，最多保留 3 次啟動紀錄，下次事故可回查。
+
+**P4 說明**：修復前，`checkOverflow()` 呼叫即清空 rounds（即使後續 summary 生成失敗）；`callAgent()` 無 try/catch，`runClaude` 失敗時 rounds 永久遺失。修復後：
+- `checkOverflow()` 只回傳 rounds copy，不改變 session 狀態
+- `clearRounds()` 獨立函式，只在 `setSummaryContext()` 成功後才呼叫
+- 若 `runClaude` 拋出例外，catch 只 log error，rounds 保留至下次重試
+
+---
+
+## Agy Review 記錄
+
+### Round 1（情境 D — 產出品質驗證）
+
+| Finding | 事實核對 | 處理 |
+|---------|---------|------|
+| 每個測試缺少 pre-condition 清理步驟 | ✅ 成立 | 測試設計規範加入隔離原則與 clearSessionCache |
+| T02-B 的 `/switch agy` context 缺口 | ✅ 成立 | 已列為 P0，步驟說明補充「現況預期 Fail」 |
+| T02-G：checkOverflow 清 rounds 後重啟 = 資料遺失 | ✅ 成立 | 已加入測試情境 |
+| T02-H：rounds.json 損壞容錯驗收 | ✅ 成立 | 已加入測試情境 |
+
+### Round 2（情境 D — 更新後再驗證）
+
+| Finding | 事實核對 | 結論 |
+|---------|---------|------|
+| T02-D/E：`summaryContext != null ≠ prompt 實際注入` | 部分成立 | 代碼注入是無條件的確定性邏輯，但測試缺直接 prompt 內容斷言。T02-E 語意驗證視為足夠。 |
+| T02-B：code review 步驟無法機械化，endpoint 不回傳 prompt payload | ✅ 成立 | 已加入說明。擴充 `/internal/test` 或使用語意驗證二選一。 |
+| T02-G：缺少明確「修復後預期行為」說明 | ✅ 成立 | 已補充修復說明，並一起實作（P4） |
+| T02-I：`runClaude` 失敗時 rounds 已清 → 資料遺失（無 try/catch） | ✅ 成立 | ✅ 已修復（同 P4） |
+| summary.txt 損壞容錯（對稱 T02-H） | 部分成立 | 檔案讀取錯誤有 try/catch 保護；亂碼文字會傳給 LLM（LLM 品質問題，非 crash）。列為 T02-J 低優先。 |
 
 ---
 

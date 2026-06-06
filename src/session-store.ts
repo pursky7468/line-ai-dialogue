@@ -68,16 +68,20 @@ export function getRecentAgents(userId: string, n: number = 5): ('claude' | 'agy
   return getSession(userId).rounds.slice(-n).map(r => r.agent);
 }
 
-// Returns rounds to summarize (and clears them) if overflow, null otherwise.
+// Returns rounds to summarize if overflow, null otherwise. Does NOT clear rounds.
+// Caller must call clearRounds() after summary is safely written to disk.
 export function checkOverflow(userId: string): Round[] | null {
   const session = getSession(userId);
   if (session.rounds.length >= MAX_ROUNDS) {
-    const rounds = [...session.rounds];
-    session.rounds = [];
-    saveRounds(userId, session.rounds);
-    return rounds;
+    return [...session.rounds];
   }
   return null;
+}
+
+export function clearRounds(userId: string): void {
+  const session = getSession(userId);
+  session.rounds = [];
+  saveRounds(userId, session.rounds);
 }
 
 export function addRound(userId: string, userMessage: string, agent: 'claude' | 'agy', agentResponse: string): void {
