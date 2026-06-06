@@ -43,10 +43,25 @@ function filterAgyToolCalls(output: string): string {
 }
 
 // For CLI tools that require a real TTY (WriteConsole API: claude, agy).
-// No hard timeout — runs until the process exits. The PID poller detects exit
-// because ConPTY on Windows does not reliably send EOF to the master side.
-function runWithPty(cmd: string, args: string[], toolName: string): Promise<string> {
+const STALL_CHECK_MS = 10_000;  // check every 10s
+const STALL_WARN_MS  = 30_000;  // warn if no data for 30s
+const DEBUG_LOG = path.join(WORK_DIR, 'logs', 'agy-debug.log');
+
+function writeDebugLog(entry: string): void {
+  try {
+    const dir = path.join(WORK_DIR, 'logs');
+    if (!require('fs').existsSync(dir)) require('fs').mkdirSync(dir, { recursive: true });
+    require('fs').appendFileSync(DEBUG_LOG, entry, 'utf8');
+  } catch { /* non-fatal */ }
+}
+
+// Runs until the process exits. The PID poller detects exit because ConPTY on
+// Windows does not reliably send EOF to the master side. maxMs is an optional
+// safety ceiling — use it when the child has its own built-in timeout so the
+// server never blocks forever if that timeout is misconfigured or bypassed.
+function runWithPty(cmd: string, args: string[], toolName: string, maxMs?: number): Promise<string> {
   return new Promise((resolve) => {
+    const startAt = Date.now();
     const proc = pty.spawn(cmd, args, {
       name: 'xterm-color',
       cols: 220,
@@ -56,18 +71,37 @@ function runWithPty(cmd: string, args: string[], toolName: string): Promise<stri
     });
 
     let output = '';
+    let lastDataAt = Date.now();
     let settled = false;
 
     const settle = (result: string) => {
       if (settled) return;
       settled = true;
       clearInterval(pidPoller);
+      clearInterval(stallChecker);
+      if (hardTimer) clearTimeout(hardTimer);
       resolve(result);
     };
 
-    proc.onData((data) => { output += data; });
+    proc.onData((data) => {
+      output += data;
+      lastDataAt = Date.now();
+    });
 
     const pid = proc.pid;
+
+    // Stall detector: warn to stdout + debug log if no new data for STALL_WARN_MS
+    const stallChecker = setInterval(() => {
+      if (settled) return;
+      const silentMs = Date.now() - lastDataAt;
+      if (silentMs >= STALL_WARN_MS) {
+        const elapsedMs = Date.now() - startAt;
+        const partial = stripAnsi(output).slice(-300);
+        const ts = new Date().toISOString().replace('T', ' ').slice(0, 19);
+        console.log(`[${ts}] WARN [${toolName}] stall detected — silent ${silentMs}ms, elapsed ${elapsedMs}ms, partial: ${JSON.stringify(partial)}`);
+      }
+    }, STALL_CHECK_MS);
+
     const pidPoller = setInterval(() => {
       try {
         process.kill(pid, 0); // throws ESRCH when process no longer exists
@@ -75,6 +109,33 @@ function runWithPty(cmd: string, args: string[], toolName: string): Promise<stri
         proc.kill(); // force PTY cleanup so onExit fires
       }
     }, 1000);
+
+    const hardTimer = maxMs
+      ? setTimeout(() => {
+          const elapsedMs = Date.now() - startAt;
+          const silentMs = Date.now() - lastDataAt;
+          const partial = stripAnsi(output);
+          const ts = new Date().toISOString().replace('T', ' ').slice(0, 19);
+
+          // Write full diagnostic to debug log
+          const entry = [
+            `\n${'='.repeat(60)}`,
+            `[${ts}] ${toolName} TIMEOUT DIAGNOSTIC`,
+            `elapsed: ${elapsedMs}ms | silent: ${silentMs}ms | output bytes: ${output.length}`,
+            `cmd: ${cmd} ${args.join(' ')}`,
+            `--- partial output (last 1000 chars) ---`,
+            partial.slice(-1000) || '(no output)',
+            `${'='.repeat(60)}\n`,
+          ].join('\n');
+
+          writeDebugLog(entry);
+          console.log(`[${ts}] ERROR [${toolName}] timeout after ${elapsedMs}ms, silent ${silentMs}ms — see logs/agy-debug.log`);
+
+          proc.kill();
+          const hint = partial.slice(-200).trim();
+          settle(`[${toolName} 逾時 ${maxMs / 1000}s，卡住前的最後輸出]\n${hint || '（卡住前無任何輸出）'}`);
+        }, maxMs)
+      : undefined;
 
     proc.onExit(({ exitCode }) => {
       const clean = stripAnsi(output);
@@ -160,11 +221,13 @@ export function runClaude(prompt: string): Promise<string> {
   return runWithPty(cmd, args, 'claude');
 }
 
+const AGY_TIMEOUT_MS = 120_000;
+
 export function runAgy(prompt: string): Promise<string> {
   const [cmd, args] = AGY.wrap
-    ? ['cmd.exe', ['/c', AGY.cmd, prompt]]
-    : [AGY.cmd, [prompt]];
-  return runWithPty(cmd, args, 'agy').then(filterAgyToolCalls);
+    ? ['cmd.exe', ['/c', AGY.cmd, '--print', prompt]]
+    : [AGY.cmd, ['--print', prompt]];
+  return runWithPty(cmd, args, 'agy', AGY_TIMEOUT_MS).then(filterAgyToolCalls);
 }
 
 export function runShell(command: string): Promise<string> {

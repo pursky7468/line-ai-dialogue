@@ -121,6 +121,26 @@ async function handleEvent(event: LineTextMessageEvent) {
   });
 }
 
+app.post('/internal/test', express.json(), async (req, res) => {
+  const ip = req.socket.remoteAddress ?? '';
+  if (ip !== '127.0.0.1' && ip !== '::1' && ip !== '::ffff:127.0.0.1') {
+    res.sendStatus(403);
+    return;
+  }
+  const { userId, text } = req.body ?? {};
+  if (!userId || !text) {
+    res.status(400).json({ error: 'userId and text are required' });
+    return;
+  }
+  try {
+    const result = await route(text, userId);
+    res.json(result);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    res.status(500).json({ error: msg });
+  }
+});
+
 app.listen(PORT, () => {
   log('INFO', `Server listening on port ${PORT}`);
 });

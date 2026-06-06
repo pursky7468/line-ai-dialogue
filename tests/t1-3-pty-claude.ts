@@ -22,7 +22,7 @@ import { execSync } from 'child_process';
   };
 }());
 
-const PROMPT = process.argv[2] ?? 'hi';
+const PROMPT = process.argv[2] ?? "Say 'hello' and exit. Do not run any tools.";
 const TIMEOUT_MS = 60_000;
 
 const t0 = Date.now();

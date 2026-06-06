@@ -29,12 +29,27 @@ function summaryPath(userId: string): string {
   return path.join(SESSION_DIR, `${userId}.summary.txt`);
 }
 
+function roundsPath(userId: string): string {
+  return path.join(SESSION_DIR, `${userId}.rounds.json`);
+}
+
+function saveRounds(userId: string, rounds: Round[]): void {
+  ensureSessionDir();
+  fs.writeFileSync(roundsPath(userId), JSON.stringify(rounds, null, 2), 'utf8');
+}
+
 function getSession(userId: string): Session {
   if (!sessions.has(userId)) {
     const session: Session = { rounds: [], lastMessage: '', summaryContext: null };
     const p = summaryPath(userId);
     if (fs.existsSync(p)) {
       try { session.summaryContext = fs.readFileSync(p, 'utf8'); } catch {}
+    }
+    const rp = roundsPath(userId);
+    if (fs.existsSync(rp)) {
+      try {
+        session.rounds = JSON.parse(fs.readFileSync(rp, 'utf8'));
+      } catch {}
     }
     sessions.set(userId, session);
   }
@@ -59,13 +74,16 @@ export function checkOverflow(userId: string): Round[] | null {
   if (session.rounds.length >= MAX_ROUNDS) {
     const rounds = [...session.rounds];
     session.rounds = [];
+    saveRounds(userId, session.rounds);
     return rounds;
   }
   return null;
 }
 
 export function addRound(userId: string, userMessage: string, agent: 'claude' | 'agy', agentResponse: string): void {
-  getSession(userId).rounds.push({ userMessage, agentResponse, agent });
+  const session = getSession(userId);
+  session.rounds.push({ userMessage, agentResponse, agent });
+  saveRounds(userId, session.rounds);
 }
 
 // Persists summary to disk and keeps it in memory for all future rounds.
@@ -92,4 +110,8 @@ export function buildSummaryPrompt(rounds: Round[]): string {
     lines.push('');
   }
   return lines.join('\n');
+}
+
+export function clearSessionCache(): void {
+  sessions.clear();
 }

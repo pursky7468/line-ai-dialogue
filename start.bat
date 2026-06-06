@@ -9,7 +9,10 @@ set SERVER_LOG=%TEMP%\line-server.log
 set TUNNEL_LOG=%TEMP%\cloudflared-tunnel.log
 
 echo [1/3] Starting webhook server...
-del "%SERVER_LOG%" 2>nul
+:: Rotate previous log (keep last 3 runs)
+if exist "%SERVER_LOG%.2" del "%SERVER_LOG%.2" 2>nul
+if exist "%SERVER_LOG%.1" ren "%SERVER_LOG%.1" "line-server.log.2" 2>nul
+if exist "%SERVER_LOG%"   ren "%SERVER_LOG%"   "line-server.log.1" 2>nul
 start "LINE-Server" /MIN cmd /c "chcp 65001 > nul && "%TSX%" src/index.ts >> "%SERVER_LOG%" 2>&1 < nul"
 
 echo [2/3] Waiting for server to start...

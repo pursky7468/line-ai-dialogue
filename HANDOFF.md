@@ -19,6 +19,7 @@
 | `/restart` | ✅ 驗證可用 | server 活著但 agent 卡死時用 |
 | 自然語言自動路由 | ✅ 驗證可用 | intent-classifier Layer 2 規則 |
 | Session 記憶壓縮 | ✅ 實作完成 | 10 輪後 Claude 壓縮，重啟自動恢復 |
+| Session 近期輪次持久化 | ✅ 實作完成 | 儲存 rounds 至 disk，重啟自動載入 |
 | start.bat 一鍵啟動 | ✅ 可用 | |
 | watch-log.bat 即時監控 | ✅ 可用 | |
 | 看門狗自動重啟 | ✅ 可用 | At Logon 觸發，watchdog-loop.ps1 |
@@ -49,7 +50,7 @@
 | 為何用 node-pty | claude/agy 用 Windows `WriteConsole()` 輸出，pipe 捕捉不到 |
 | LINE timeout 處理 | 非同步：立刻 reply「執行中」→ Push 最終結果 |
 | 自動路由 | Layer 2 規則式分類（零延遲），不呼叫 LLM |
-| Session 記憶 | 10 輪後 Claude AI 壓縮，摘要持久注入後續對話 |
+| Session 記憶 | 10 輪後 Claude AI 壓縮，摘要與近期 rounds 全數持久化 |
 | 遠端重啟 | `/restart` 指令 + detached PS1；看門狗永久迴圈偵測 port 3000 |
 
 ## 下一步建議
@@ -57,6 +58,7 @@
 - [ ] 用 Cloudflare Named Tunnel 固定 webhook URL，省去每次重啟更新的麻煩
 - [ ] 考慮加 `/cancel` 指令（強制終止當前執行中的 process）
 - [ ] 看門狗改為開機自啟（Task Trigger: At Startup + 非互動式帳號）以消除登入依賴
+- [x] **Session 近期輪次持久化**：儲存 `rounds` 到 `cache/sessions/{userId}.rounds.json`，重啟時載入，確保對話記憶不中斷。
 
 ## 檔案結構
 

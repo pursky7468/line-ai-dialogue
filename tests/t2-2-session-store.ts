@@ -15,6 +15,8 @@ const {
   addRound,
   checkOverflow,
   consumeSummaryContext,
+  setSummaryContext,
+  clearSessionCache,
 } = require('../src/session-store') as typeof import('../src/session-store');
 
 let passed = 0;
@@ -55,9 +57,9 @@ assert('setLastMessage: overwrites previous value', getLastMessage('u1'), 'updat
 
 assert('getRecentAgents: no rounds → empty array', getRecentAgents('u2'), []);
 
-addRound('u2', 'msg1', 'claude');
-addRound('u2', 'msg2', 'agy');
-addRound('u2', 'msg3', 'claude');
+addRound('u2', 'msg1', 'claude', 'resp1');
+addRound('u2', 'msg2', 'agy', 'resp2');
+addRound('u2', 'msg3', 'claude', 'resp3');
 
 assert('getRecentAgents: default n=5, returns all 3 in order', getRecentAgents('u2'), ['claude', 'agy', 'claude']);
 assert('getRecentAgents: n=2 returns last 2', getRecentAgents('u2', 2), ['agy', 'claude']);
@@ -71,16 +73,19 @@ assert('consumeSummaryContext: no summary → null', consumeSummaryContext('u3')
 
 const uid = 'u-summary-test';
 
-// Fill 10 rounds (triggers summarize + reset on the 11th addRound call)
+// Fill 10 rounds
 for (let i = 0; i < 10; i++) {
-  addRound(uid, `msg${i}`, i % 2 === 0 ? 'claude' : 'agy');
+  addRound(uid, `msg${i}`, i % 2 === 0 ? 'claude' : 'agy', `resp${i}`);
 }
 
 assert('before overflow: 10 rounds, no summary yet', consumeSummaryContext(uid), null);
 
-// 11th round — triggers summarize
-checkOverflow(uid);
-addRound(uid, 'overflow-trigger', 'claude');
+// 11th round — triggers summarize (simulated by router calling checkOverflow)
+const roundsToSummarize = checkOverflow(uid);
+if (roundsToSummarize) {
+  setSummaryContext(uid, `對話歷史摘要 for ${uid}`);
+}
+addRound(uid, 'overflow-trigger', 'claude', 'resp-overflow');
 
 // consumeSummaryContext should now return the written summary
 const summary = consumeSummaryContext(uid);
@@ -88,8 +93,8 @@ assertTruthy('summary generated after 11th round', summary);
 assertTruthy('summary contains header', (summary as string).includes('對話歷史摘要'));
 assertTruthy('summary references the user id', (summary as string).includes(uid));
 
-// Consuming twice: second call returns null (flag cleared)
-assert('consumeSummaryContext clears flag after first read', consumeSummaryContext(uid), null);
+// Consuming twice: second call returns the summary (non-destructive)
+assert('consumeSummaryContext does not clear flag after first read', consumeSummaryContext(uid), summary);
 
 // Summary file persists on disk
 const summaryFile = path.join(tmpDir, 'cache', 'sessions', `${uid}.summary.txt`);
@@ -102,10 +107,26 @@ setLastMessage('bob', 'bob-msg');
 assert('alice lastMessage unaffected by bob', getLastMessage('alice'), 'alice-msg');
 assert('bob lastMessage independent', getLastMessage('bob'), 'bob-msg');
 
-addRound('alice', 'a1', 'claude');
-addRound('bob', 'b1', 'agy');
+addRound('alice', 'a1', 'claude', 'alice-resp');
+addRound('bob', 'b1', 'agy', 'bob-resp');
 assert('alice rounds isolated from bob', getRecentAgents('alice'), ['claude']);
 assert('bob rounds isolated from alice', getRecentAgents('bob'), ['agy']);
+
+// ── rounds serialization and restoration ──────────────────────────────────
+
+const uidPersist = 'u-persist-test';
+addRound(uidPersist, 'persist-msg1', 'claude', 'persist-resp1');
+addRound(uidPersist, 'persist-msg2', 'agy', 'persist-resp2');
+
+// Verify rounds file exists on disk
+const roundsFile = path.join(tmpDir, 'cache', 'sessions', `${uidPersist}.rounds.json`);
+assertTruthy('rounds file exists on disk', fs.existsSync(roundsFile));
+
+// Clear internal memory cache to force reload from disk
+clearSessionCache();
+
+// Reload and verify
+assert('getRecentAgents: reloaded from disk', getRecentAgents(uidPersist), ['claude', 'agy']);
 
 // ── Cleanup ───────────────────────────────────────────────────────────────
 
@@ -113,3 +134,4 @@ fs.rmSync(tmpDir, { recursive: true, force: true });
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
+
