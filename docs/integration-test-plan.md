@@ -225,12 +225,12 @@ Response：`{ "text": string, "agent"?: "claude" | "agy" }`
 6. **[驗收]** T02-A / T02-F / T02-H：預期 Pass，驗收即可
 7. **[低優先]** T02-J（待定）：summary.txt 亂碼文字對 LLM 的影響（檔案讀取錯誤已有 try/catch；亂碼文字載入但影響 LLM 品質）
 
-### T02 執行結果（2026-06-07）
+### T02 執行結果（2026-06-07，更新於 2026-06-07 re-verification）
 
 | 測試 | 狀態 | 備註 |
 |------|------|------|
 | T02-A | ✅ Pass | rounds 持久化基線正常 |
-| T02-B | ✅ Fix 已實作 | `getRecentRoundsContext` 注入最近 3 輪；待重新執行驗收 |
+| T02-B | ✅ Pass | P6 fix 驗收通過（2026-06-07 re-run）：agy 正確引用前一輪 claude 脈絡，rounds.json 有 2 筆（claude + agy） |
 | T02-C | ✅ Pass | 10 輪前重啟後從 disk 正確恢復（4 筆 rounds，含舊 marker）|
 | T02-D | ✅ Pass* | summary.txt 寫入，重啟後載入正常；*P5 bug 在此測試中被觸發 |
 | T02-E | ❌ Fail（外因） | claude session limit 觸發，error string 被存為 summary → P5 bug 發現點 |
@@ -238,7 +238,7 @@ Response：`{ "text": string, "agent"?: "claude" | "agy" }`
 | T02-G | ✅ Pass | 11 輪觸發 overflow，summary 成功後 rounds 清除（transactional fix 驗收） |
 | T02-H | ✅ Pass | 損壞 rounds.json 優雅 fallback，從空白重新開始 |
 
-**說明**：T02-E 的 Fail 為 claude API 使用配額耗盡所致，非邏輯錯誤。此次測試中發現並修復了 P5（error string 存為 summary）。T02-G 結果待 background job 確認後更新。
+**說明**：T02-E 的 Fail 為 claude API 使用配額耗盡所致，非邏輯錯誤。此次測試中發現並修復了 P5（error string 存為 summary）。T02-B 已於 2026-06-07 重新執行驗收通過（P6 fix：`getRecentRoundsContext` 注入最近 3 輪）。
 
 ---
 
