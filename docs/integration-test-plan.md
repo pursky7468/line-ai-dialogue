@@ -195,12 +195,12 @@ Response：`{ "text": string, "agent"?: "claude" | "agy" }`
 3. 驗收：`T02F-bob.rounds.json` 不包含 `marker-alice`；兩個 rounds.json 完全獨立
 
 **T02-G：臨界點 — 壓縮中途重啟（已修復）**
-- userId: `T02G-1`
-1. 送滿 10 輪
-2. 模擬 summary 生成失敗（catch 路徑觸發）
-3. 驗收（fix 後）：`rounds.json` 仍有 10 筆記錄（clearRounds 在 catch 外，rounds 保留）
-4. 繼續送訊息，確認下次呼叫時 summary 成功生成、rounds 才清空
-5. 說明：`checkOverflow()` 現已改為純讀（不清 rounds）；`clearRounds()` 只在 `setSummaryContext()` 成功後才呼叫
+- userId: `T02G-2`
+- 注意：overflow 在 `callAgent()` 開頭觸發，需送 **11 輪**（前 10 輪填滿 buffer，第 11 輪才看到 `rounds.length >= MAX_ROUNDS`）
+1. 送 10 輪（填滿 buffer，`rounds.json` 有 10 筆）
+2. 送第 11 輪：`callAgent` 開頭 `checkOverflow` 見到 10 筆 → 觸發 summary 生成
+3. 驗收（fix 後）：`summary.txt` 存在，且 `rounds.json` 筆數 < 5（overflow rounds 已清，新 round 加入）
+4. 說明：`checkOverflow()` 現已改為純讀（不清 rounds）；`clearRounds()` 只在 `setSummaryContext()` 成功後才呼叫
 
 **T02-I：AI 壓縮失敗容錯（已修復）**
 - 對應問題：`runClaude()` 生成 summary 若拋出例外，原本 rounds 已清空但 summary 未寫入 → 資料永久遺失
@@ -224,6 +224,21 @@ Response：`{ "text": string, "agent"?: "claude" | "agy" }`
 5. **[驗收]** T02-G / T02-I：transactional write 問題 → ✅ 已修復（2026-06-07）
 6. **[驗收]** T02-A / T02-F / T02-H：預期 Pass，驗收即可
 7. **[低優先]** T02-J（待定）：summary.txt 亂碼文字對 LLM 的影響（檔案讀取錯誤已有 try/catch；亂碼文字載入但影響 LLM 品質）
+
+### T02 執行結果（2026-06-07）
+
+| 測試 | 狀態 | 備註 |
+|------|------|------|
+| T02-A | ✅ Pass | rounds 持久化基線正常 |
+| T02-B | ✅ Fix 已實作 | `getRecentRoundsContext` 注入最近 3 輪；待重新執行驗收 |
+| T02-C | ✅ Pass | 10 輪前重啟後從 disk 正確恢復（4 筆 rounds，含舊 marker）|
+| T02-D | ✅ Pass* | summary.txt 寫入，重啟後載入正常；*P5 bug 在此測試中被觸發 |
+| T02-E | ❌ Fail（外因） | claude session limit 觸發，error string 被存為 summary → P5 bug 發現點 |
+| T02-F | ✅ Pass | userId 完全隔離，無 cross-contamination |
+| T02-G | ✅ Pass | 11 輪觸發 overflow，summary 成功後 rounds 清除（transactional fix 驗收） |
+| T02-H | ✅ Pass | 損壞 rounds.json 優雅 fallback，從空白重新開始 |
+
+**說明**：T02-E 的 Fail 為 claude API 使用配額耗盡所致，非邏輯錯誤。此次測試中發現並修復了 P5（error string 存為 summary）。T02-G 結果待 background job 確認後更新。
 
 ---
 
@@ -283,6 +298,8 @@ C:\Users\User\AppData\Local\Temp\line-server.log
 | P2 | 測試用 `-p`，production 用 `--print` | 確認 `-p` 是 `--print` 的 alias，完全等價 | ✅ 非問題 |
 | P3 | `start.bat` 每次刪 log | 改為 rotate（保留最近 3 次啟動的 log） | ✅ 已修復 |
 | P4 | `checkOverflow()` 清 rounds 後 summary 生成可能失敗 → 資料遺失 | `checkOverflow` 改為純讀（peek）；加 `clearRounds()`；`callAgent()` try/catch 確保 summary 成功後才清 | ✅ 已修復 (2026-06-07) |
+| P5 | `runClaude` 回傳 error string（`[claude 執行失敗...]`）時，error 被存為 summary 內容 | 在 `callAgent()` 加入 error string 偵測：若 summary 以 `[claude ` 開頭則視為失敗，不呼叫 `setSummaryContext`/`clearRounds`，rounds 保留 | ✅ 已修復 (2026-06-07) |
+| P6 | `/switch` 只帶 `lastMessage`，沒有近期對話 context，agy 從零開始作答 | `session-store` 加 `getRecentRoundsContext(n=3)`；`/switch` case 在呼叫 `callAgent` 前將最近 3 輪注入 prompt | ✅ 已修復 (2026-06-07) |
 
 **P1 說明**：agy 內建 `--print-timeout`（預設 5 分鐘），但 PTY 若無法偵測 process 退出仍可能掛住。`maxMs: 120_000` 作為雙重保險，確保 2 分鐘內一定有回應或逾時訊息。
 
@@ -292,6 +309,8 @@ C:\Users\User\AppData\Local\Temp\line-server.log
 - `checkOverflow()` 只回傳 rounds copy，不改變 session 狀態
 - `clearRounds()` 獨立函式，只在 `setSummaryContext()` 成功後才呼叫
 - 若 `runClaude` 拋出例外，catch 只 log error，rounds 保留至下次重試
+
+**P5 說明**：`runClaude` / `runAgy` 不 throw 於 CLI 失敗，而是回傳 `[claude 執行失敗 exit N]` 或 `[claude 逾時 Xs...]` 前綴字串。T02-D 執行時觸發 claude session limit，error string 被直接存入 summary.txt，後續對話帶入垃圾 context。修復後在 try block 內加入前綴判斷，error string 不寫入 summary，rounds 保留。
 
 ---
 

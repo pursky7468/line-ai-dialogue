@@ -116,6 +116,18 @@ export function buildSummaryPrompt(rounds: Round[]): string {
   return lines.join('\n');
 }
 
+export function getRecentRoundsContext(userId: string, n: number = 3): string | null {
+  const rounds = getSession(userId).rounds.slice(-n);
+  if (rounds.length === 0) return null;
+  const lines = ['# 近期對話記錄\n'];
+  for (const r of rounds) {
+    lines.push(`使用者：${r.userMessage}`);
+    lines.push(`${r.agent}：${r.agentResponse}`);
+    lines.push('');
+  }
+  return lines.join('\n');
+}
+
 export function clearSessionCache(): void {
   sessions.clear();
 }

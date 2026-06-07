@@ -10,6 +10,7 @@ import {
   setLastMessage,
   getLastMessage,
   getRecentAgents,
+  getRecentRoundsContext,
 } from './session-store';
 
 export interface RouteResult {
@@ -33,8 +34,12 @@ async function callAgent(userId: string, agent: 'claude' | 'agy', prompt: string
   if (roundsToSummarize) {
     try {
       const summary = await runClaude(buildSummaryPrompt(roundsToSummarize));
-      setSummaryContext(userId, summary);
-      clearRounds(userId);
+      if (summary.startsWith('[claude ')) {
+        console.error('[session] summary generation returned error, rounds preserved:', summary.slice(0, 120));
+      } else {
+        setSummaryContext(userId, summary);
+        clearRounds(userId);
+      }
     } catch (err) {
       console.error('[session] summary generation failed, rounds preserved:', err instanceof Error ? err.message : String(err));
     }
@@ -85,7 +90,9 @@ export async function route(text: string, userId: string): Promise<RouteResult> 
         }
         const lastMsg = getLastMessage(userId);
         if (!lastMsg) return { text: '沒有可切換的上一則訊息' };
-        const result = await callAgent(userId, target, lastMsg);
+        const recentCtx = getRecentRoundsContext(userId, 3);
+        const promptWithCtx = recentCtx ? `${recentCtx}\n---\n\n${lastMsg}` : lastMsg;
+        const result = await callAgent(userId, target, promptWithCtx);
         addRound(userId, lastMsg, target, result);
         return { text: `[由 ${target} 處理]\n${result}`, agent: target };
       }

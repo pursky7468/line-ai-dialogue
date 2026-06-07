@@ -3,6 +3,7 @@ import express from 'express';
 import { validateSignature, messagingApi } from '@line/bot-sdk';
 import { checkAllowedUserIds, isAllowed } from './uid-guard';
 import { route, RouteResult } from './command-router';
+import { clearSessionCache } from './session-store';
 
 const PORT = parseInt(process.env.PORT ?? '3000');
 const CHANNEL_SECRET = process.env.LINE_CHANNEL_SECRET!;
@@ -141,6 +142,24 @@ app.post('/internal/test', express.json(), async (req, res) => {
   }
 });
 
-app.listen(PORT, () => {
+app.post('/internal/clear-cache', (req, res) => {
+  const ip = req.socket.remoteAddress ?? '';
+  if (ip !== '127.0.0.1' && ip !== '::1' && ip !== '::ffff:127.0.0.1') {
+    res.sendStatus(403);
+    return;
+  }
+  clearSessionCache();
+  res.json({ ok: true });
+});
+
+const server = app.listen(PORT, () => {
   log('INFO', `Server listening on port ${PORT}`);
+});
+
+server.on('error', (err: NodeJS.ErrnoException) => {
+  if (err.code === 'EADDRINUSE') {
+    log('ERROR', `Port ${PORT} already in use — run: Get-Process | Where-Object { $_.Name -eq 'node' } | Stop-Process`);
+    process.exit(1);
+  }
+  throw err;
 });
