@@ -233,12 +233,18 @@ Response：`{ "text": string, "agent"?: "claude" | "agy" }`
 | T02-B | ✅ Pass | P6 fix 驗收通過（2026-06-07 re-run）：agy 正確引用前一輪 claude 脈絡，rounds.json 有 2 筆（claude + agy） |
 | T02-C | ✅ Pass | 10 輪前重啟後從 disk 正確恢復（4 筆 rounds，含舊 marker）|
 | T02-D | ✅ Pass* | summary.txt 寫入，重啟後載入正常；*P5 bug 在此測試中被觸發 |
-| T02-E | ❌ Fail（外因） | claude session limit 觸發，error string 被存為 summary → P5 bug 發現點 |
+| T02-E | ❌ Fail（測試設計）| Round 1：session limit → P5 bug 發現點。Round 2：短 prompt 解決 limit，但「記下 marker」類型對話在壓縮時被丟棄，markers 不出現在 summary。需改為實質技術討論才能驗證。 |
 | T02-F | ✅ Pass | userId 完全隔離，無 cross-contamination |
 | T02-G | ✅ Pass | 11 輪觸發 overflow，summary 成功後 rounds 清除（transactional fix 驗收） |
 | T02-H | ✅ Pass | 損壞 rounds.json 優雅 fallback，從空白重新開始 |
 
-**說明**：T02-E 的 Fail 為 claude API 使用配額耗盡所致，非邏輯錯誤。此次測試中發現並修復了 P5（error string 存為 summary）。T02-B 已於 2026-06-07 重新執行驗收通過（P6 fix：`getRecentRoundsContext` 注入最近 3 輪）。
+**T02-B**：P6 fix（`getRecentRoundsContext` 注入最近 3 輪）驗收通過（2026-06-07 re-run）。
+
+**T02-E 說明**：兩輪均 Fail，根本原因不同：
+- Round 1（session limit）：error string 被存為 summary → P5 bug 發現並修復
+- Round 2（測試設計）：「記下 marker」型 prompt 對 claude 無語意，壓縮時 markers 被丟棄；claude CLI 帶入 project 脈絡，summary 反映整體 session 狀態而非 round 內容
+
+**T02-E 結論**：summary 品質驗收需要真實的技術討論作為 rounds，不適合 marker 記錄型 prompt。此為測試設計限制，非 summary 邏輯缺陷。
 
 ---
 
