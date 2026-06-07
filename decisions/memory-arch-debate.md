@@ -149,22 +149,74 @@ Agy 獨立提出的架構與 PM/架構師方向有交集，但有幾個關鍵差
 
 ---
 
-## 設計決策建議（待確認）
+## 最終架構決策（2026-06-07 確認）
 
-基於三方討論 + agy 獨立意見，建議的演進路徑：
+### 核心前提
 
-**Phase 1（最小可用）**：
-- `callAgent` 注入最近 N 輪 rounds 原文（延伸現有 P6 機制）
-- 調整 MAX_ROUNDS（例如提升到 20），延後壓縮觸發點
-- 成本：改 2 處程式碼，風險低
+> **零人工介入**：所有記憶更新、context 注入、歷史讀取均由系統或 agent 自動完成。  
+> **終極目標**：支援全自動化開發流程——agent 重啟後無需人工說明即可自主繼續工作。
 
-**Phase 2（技術關鍵詞保留）**：
-- 加入 `key_terms` 欄位到 session state
-- 每輪對話結束後，由 LLM 從 response 中萃取新增 key_terms（非壓縮，是萃取）
-- 萃取失敗不影響功能
+### 確認的架構方向：Retrieval Model（非 Compression Model）
 
-**Phase 3（完整三層）**：
-- 實作結構化任務摘要（goal/clues/progress/key_terms）
-- Handover Note 支援跨天場景
+捨棄的方向：壓縮 → 縮短 context → 丟失資訊  
+採用的方向：保留全文 + agent 自行判斷是否查閱
+
+### 三層設計
+
+| 層 | 內容 | 更新者 | 注入時機 |
+|----|------|--------|----------|
+| Short-term | 最近 N 輪 rounds 原文 | 系統自動 | 每次 callAgent |
+| Working State | 結構化任務狀態（JSON）| 每輪後系統另發 prompt | 每次 callAgent |
+| Full History | 所有歷史 rounds，永久保留 | 系統 archive | Agent 主動讀取 |
+
+### Q1：Agent 查閱歷史的方式
+
+決策：A — Agent 自行判斷  
+Prompt 告知：「完整對話歷史存於 `cache/sessions/{userId}/archive/*.json`，需要細節時可自行讀取。」  
+Agent 不會被強制讀取，由 agent 在覺得需要時主動使用 file tool。
+
+### Q2：Working State 的建立方式
+
+決策：系統自動推斷（無使用者命令）  
+機制：每輪對話結束後，系統自動發出 working_state 更新 prompt，agent 回傳更新後的 JSON。
+
+### Working State 更新機制：Option 1（每輪額外 API call）
+
+每輪完成後，系統另發一個 prompt：
+
+```
+請根據剛才的對話更新工作狀態。
+當前狀態：{current_working_state_json}
+剛才的對話：{last_round_content}
+請回傳更新後的 JSON，格式保持不變。
+```
+
+- 費用：每輪多 1 次 API call（輕量 prompt）
+- 失敗策略：更新失敗時保留舊 working_state，不阻斷主流程
+- 自主性：不需使用者觸發任何指令
+
+### Rounds 保留策略
+
+捨棄：overflow 時清除 rounds  
+採用：overflow 時 archive 舊 rounds（移至 `cache/sessions/{userId}/archive/{timestamp}.json`）  
+rounds.json 永遠存在，archive 永遠不刪除
+
+### Working State Schema
+
+```json
+{
+  "current_task": "正在進行的任務描述",
+  "key_terms": ["技術術語1", "函數名2", "錯誤碼3"],
+  "last_decision": "上一個重要決策",
+  "next_step": "預計的下一步行動",
+  "context_refs": ["archive/1234567890.json"]
+}
+```
+
+---
+
+## 原始辯論建議（已被上述決策取代）
+
+原 Phase 1/2/3 壓縮優化方案仍可作為此架構的實作分階參考，但整體方向已改為 retrieval 建構。
 
 ---

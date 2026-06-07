@@ -7,16 +7,18 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'session-store-test-'));
 process.env.WORK_DIR = tmpDir;
 
 // Use require() so the module is evaluated AFTER WORK_DIR is set.
-// Static import is hoisted before any user code runs, defeating the env assignment.
 const {
   setLastMessage,
   getLastMessage,
   getRecentAgents,
   addRound,
   checkOverflow,
-  clearRounds,
-  consumeSummaryContext,
-  setSummaryContext,
+  archiveRounds,
+  getArchivePaths,
+  getWorkingState,
+  setWorkingState,
+  isValidWorkingState,
+  DEFAULT_WORKING_STATE,
   clearSessionCache,
 } = require('../src/session-store') as typeof import('../src/session-store');
 
@@ -66,41 +68,9 @@ assert('getRecentAgents: default n=5, returns all 3 in order', getRecentAgents('
 assert('getRecentAgents: n=2 returns last 2', getRecentAgents('u2', 2), ['agy', 'claude']);
 assert('getRecentAgents: n=1 returns last 1', getRecentAgents('u2', 1), ['claude']);
 
-// ── consumeSummaryContext — no summary yet ─────────────────────────────────
+// ── getWorkingState: no state yet ─────────────────────────────────────────
 
-assert('consumeSummaryContext: no summary → null', consumeSummaryContext('u3'), null);
-
-// ── addRound triggers summarize at MAX_ROUNDS (10) ────────────────────────
-
-const uid = 'u-summary-test';
-
-// Fill 10 rounds
-for (let i = 0; i < 10; i++) {
-  addRound(uid, `msg${i}`, i % 2 === 0 ? 'claude' : 'agy', `resp${i}`);
-}
-
-assert('before overflow: 10 rounds, no summary yet', consumeSummaryContext(uid), null);
-
-// 11th round — triggers summarize (simulated by router calling checkOverflow)
-const roundsToSummarize = checkOverflow(uid);
-if (roundsToSummarize) {
-  setSummaryContext(uid, `對話歷史摘要 for ${uid}`);
-  clearRounds(uid);
-}
-addRound(uid, 'overflow-trigger', 'claude', 'resp-overflow');
-
-// consumeSummaryContext should now return the written summary
-const summary = consumeSummaryContext(uid);
-assertTruthy('summary generated after 11th round', summary);
-assertTruthy('summary contains header', (summary as string).includes('對話歷史摘要'));
-assertTruthy('summary references the user id', (summary as string).includes(uid));
-
-// Consuming twice: second call returns the summary (non-destructive)
-assert('consumeSummaryContext does not clear flag after first read', consumeSummaryContext(uid), summary);
-
-// Summary file persists on disk
-const summaryFile = path.join(tmpDir, 'cache', 'sessions', `${uid}.summary.txt`);
-assertTruthy('summary file exists on disk', fs.existsSync(summaryFile));
+assert('getWorkingState: no state → null', getWorkingState('u3'), null);
 
 // ── Multiple users stay isolated ──────────────────────────────────────────
 
@@ -120,15 +90,86 @@ const uidPersist = 'u-persist-test';
 addRound(uidPersist, 'persist-msg1', 'claude', 'persist-resp1');
 addRound(uidPersist, 'persist-msg2', 'agy', 'persist-resp2');
 
-// Verify rounds file exists on disk
 const roundsFile = path.join(tmpDir, 'cache', 'sessions', `${uidPersist}.rounds.json`);
 assertTruthy('rounds file exists on disk', fs.existsSync(roundsFile));
 
-// Clear internal memory cache to force reload from disk
+clearSessionCache();
+assert('getRecentAgents: reloaded from disk', getRecentAgents(uidPersist), ['claude', 'agy']);
+
+// ── T02-G (updated): overflow triggers JSONL archive, rounds cleared ───────
+
+const uidOverflow = 'u-overflow-test';
+for (let i = 0; i < 10; i++) {
+  addRound(uidOverflow, `msg${i}`, i % 2 === 0 ? 'claude' : 'agy', `resp${i}`);
+}
+assertTruthy('T02-G: checkOverflow returns rounds when count=10', checkOverflow(uidOverflow));
+
+archiveRounds(uidOverflow);
+
+const archivePaths = getArchivePaths(uidOverflow);
+assertTruthy('T02-G: archive directory has at least one .jsonl file', archivePaths.length > 0);
+
+const jsonlContent = fs.readFileSync(archivePaths[0], 'utf8');
+const jsonlLines = jsonlContent.trim().split('\n').filter(l => l.trim());
+assert('T02-G: JSONL file has 10 lines (one per archived round)', jsonlLines.length, 10);
+
+const firstLine = JSON.parse(jsonlLines[0]);
+assertTruthy('T02-G: each JSONL line has userMessage', typeof firstLine.userMessage === 'string');
+assertTruthy('T02-G: each JSONL line has agent', typeof firstLine.agent === 'string');
+assertTruthy('T02-G: each JSONL line has agentResponse', typeof firstLine.agentResponse === 'string');
+assertTruthy('T02-G: each JSONL line has timestamp', typeof firstLine.timestamp === 'number');
+
+const roundsAfterArchive = JSON.parse(fs.readFileSync(
+  path.join(tmpDir, 'cache', 'sessions', `${uidOverflow}.rounds.json`), 'utf8'
+));
+assert('T02-G: rounds.json is empty array after archiveRounds', roundsAfterArchive, []);
+assert('T02-G: checkOverflow returns null after archive', checkOverflow(uidOverflow), null);
+
+// Multiple overflows append to same monthly file
+for (let i = 0; i < 10; i++) {
+  addRound(uidOverflow, `msg2-${i}`, 'claude', `resp2-${i}`);
+}
+archiveRounds(uidOverflow);
+
+const archivePaths2 = getArchivePaths(uidOverflow);
+const jsonlLines2 = fs.readFileSync(archivePaths2[0], 'utf8').trim().split('\n').filter(l => l.trim());
+assert('T02-G: second overflow appends to same monthly file (20 lines total)', jsonlLines2.length, 20);
+
+// ── T03-A: working_state created and validated ────────────────────────────
+
+const uidWs = 'u-working-state-test';
+const initialState = { ...DEFAULT_WORKING_STATE, current_task: 'fix PTY timeout', key_terms: ['runWithPty'], status: 'working' as const };
+setWorkingState(uidWs, initialState);
+
+const ws = getWorkingState(uidWs);
+assertTruthy('T03-A: getWorkingState returns non-null after setWorkingState', ws !== null);
+assertTruthy('T03-A: current_task preserved', ws?.current_task === 'fix PTY timeout');
+assertTruthy('T03-A: key_terms preserved', JSON.stringify(ws?.key_terms) === JSON.stringify(['runWithPty']));
+assertTruthy('T03-A: status is working', ws?.status === 'working');
+assertTruthy('T03-A: updated_at is set', (ws?.updated_at ?? 0) > 0);
+
+const wsFile = path.join(tmpDir, 'cache', 'sessions', `${uidWs}.working_state.json`);
+assertTruthy('T03-A: working_state.json exists on disk', fs.existsSync(wsFile));
+
+const wsOnDisk = JSON.parse(fs.readFileSync(wsFile, 'utf8'));
+assertTruthy('T03-A: disk file has current_task', wsOnDisk.current_task === 'fix PTY timeout');
+
+// ── T03-B: working_state restored from disk after restart ────────────────
+
 clearSessionCache();
 
-// Reload and verify
-assert('getRecentAgents: reloaded from disk', getRecentAgents(uidPersist), ['claude', 'agy']);
+const wsRestored = getWorkingState(uidWs);
+assertTruthy('T03-B: working_state loaded from disk after clearSessionCache', wsRestored !== null);
+assertTruthy('T03-B: current_task correct after restore', wsRestored?.current_task === 'fix PTY timeout');
+assertTruthy('T03-B: key_terms correct after restore', JSON.stringify(wsRestored?.key_terms) === JSON.stringify(['runWithPty']));
+
+// ── T03-C: isValidWorkingState type guard ────────────────────────────────
+
+assertTruthy('T03-C: valid state passes isValidWorkingState', isValidWorkingState(initialState));
+assert('T03-C: null fails isValidWorkingState', isValidWorkingState(null), false);
+assert('T03-C: missing status fails isValidWorkingState', isValidWorkingState({ current_task: '', key_terms: [], last_decision: '', next_step: '', context_refs: [] }), false);
+assert('T03-C: wrong status value fails', isValidWorkingState({ ...initialState, status: 'unknown' }), false);
+assert('T03-C: non-array key_terms fails', isValidWorkingState({ ...initialState, key_terms: 'not-array' }), false);
 
 // ── Cleanup ───────────────────────────────────────────────────────────────
 
@@ -136,4 +177,3 @@ fs.rmSync(tmpDir, { recursive: true, force: true });
 
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);
-

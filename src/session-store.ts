@@ -1,20 +1,55 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import writeFileAtomic from 'write-file-atomic';
 
 const WORK_DIR = process.env.WORK_DIR ?? process.cwd();
 const SESSION_DIR = path.join(WORK_DIR, 'cache', 'sessions');
-const MAX_ROUNDS = 10;
+export const MAX_ROUNDS = 10;
 
-interface Round {
+export interface Round {
   userMessage: string;
   agentResponse: string;
   agent: 'claude' | 'agy';
+  timestamp: number;
+}
+
+export interface WorkingState {
+  current_task: string;
+  key_terms: string[];
+  last_decision: string;
+  next_step: string;
+  status: 'working' | 'waiting_for_user' | 'idle';
+  context_refs: string[];
+  updated_at: number;
+}
+
+export const DEFAULT_WORKING_STATE: WorkingState = {
+  current_task: '',
+  key_terms: [],
+  last_decision: '',
+  next_step: '',
+  status: 'working',
+  context_refs: [],
+  updated_at: 0,
+};
+
+export function isValidWorkingState(obj: unknown): obj is WorkingState {
+  if (!obj || typeof obj !== 'object') return false;
+  const o = obj as Record<string, unknown>;
+  return (
+    typeof o.current_task === 'string' &&
+    Array.isArray(o.key_terms) &&
+    typeof o.last_decision === 'string' &&
+    typeof o.next_step === 'string' &&
+    (o.status === 'working' || o.status === 'waiting_for_user' || o.status === 'idle') &&
+    Array.isArray(o.context_refs)
+  );
 }
 
 interface Session {
   rounds: Round[];
   lastMessage: string;
-  summaryContext: string | null;
+  workingState: WorkingState | null;
 }
 
 const sessions = new Map<string, Session>();
@@ -25,12 +60,22 @@ function ensureSessionDir(): void {
   }
 }
 
-function summaryPath(userId: string): string {
-  return path.join(SESSION_DIR, `${userId}.summary.txt`);
-}
-
 function roundsPath(userId: string): string {
   return path.join(SESSION_DIR, `${userId}.rounds.json`);
+}
+
+function workingStatePath(userId: string): string {
+  return path.join(SESSION_DIR, `${userId}.working_state.json`);
+}
+
+function archiveDir(userId: string): string {
+  return path.join(SESSION_DIR, `${userId}-archive`);
+}
+
+function archiveMonthlyPath(userId: string): string {
+  const now = new Date();
+  const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+  return path.join(archiveDir(userId), `${ym}.jsonl`);
 }
 
 function saveRounds(userId: string, rounds: Round[]): void {
@@ -40,15 +85,16 @@ function saveRounds(userId: string, rounds: Round[]): void {
 
 function getSession(userId: string): Session {
   if (!sessions.has(userId)) {
-    const session: Session = { rounds: [], lastMessage: '', summaryContext: null };
-    const p = summaryPath(userId);
-    if (fs.existsSync(p)) {
-      try { session.summaryContext = fs.readFileSync(p, 'utf8'); } catch {}
-    }
+    const session: Session = { rounds: [], lastMessage: '', workingState: null };
     const rp = roundsPath(userId);
     if (fs.existsSync(rp)) {
+      try { session.rounds = JSON.parse(fs.readFileSync(rp, 'utf8')); } catch {}
+    }
+    const wp = workingStatePath(userId);
+    if (fs.existsSync(wp)) {
       try {
-        session.rounds = JSON.parse(fs.readFileSync(rp, 'utf8'));
+        const parsed = JSON.parse(fs.readFileSync(wp, 'utf8'));
+        if (isValidWorkingState(parsed)) session.workingState = parsed;
       } catch {}
     }
     sessions.set(userId, session);
@@ -68,8 +114,7 @@ export function getRecentAgents(userId: string, n: number = 5): ('claude' | 'agy
   return getSession(userId).rounds.slice(-n).map(r => r.agent);
 }
 
-// Returns rounds to summarize if overflow, null otherwise. Does NOT clear rounds.
-// Caller must call clearRounds() after summary is safely written to disk.
+// Returns rounds copy if overflow threshold reached, null otherwise. Pure peek — no side effects.
 export function checkOverflow(userId: string): Round[] | null {
   const session = getSession(userId);
   if (session.rounds.length >= MAX_ROUNDS) {
@@ -78,45 +123,45 @@ export function checkOverflow(userId: string): Round[] | null {
   return null;
 }
 
-export function clearRounds(userId: string): void {
+export function archiveRounds(userId: string): void {
   const session = getSession(userId);
+  if (session.rounds.length === 0) return;
+  const dir = archiveDir(userId);
+  fs.mkdirSync(dir, { recursive: true });
+  const jsonlPath = archiveMonthlyPath(userId);
+  const lines = session.rounds.map(r => JSON.stringify(r)).join('\n') + '\n';
+  fs.appendFileSync(jsonlPath, lines, 'utf8');
   session.rounds = [];
-  saveRounds(userId, session.rounds);
+  saveRounds(userId, []);
+}
+
+export function getArchivePaths(userId: string): string[] {
+  const dir = archiveDir(userId);
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir)
+    .filter(f => f.endsWith('.jsonl'))
+    .map(f => path.join(dir, f))
+    .sort();
 }
 
 export function addRound(userId: string, userMessage: string, agent: 'claude' | 'agy', agentResponse: string): void {
   const session = getSession(userId);
-  session.rounds.push({ userMessage, agentResponse, agent });
+  session.rounds.push({ userMessage, agentResponse, agent, timestamp: Date.now() });
   saveRounds(userId, session.rounds);
 }
 
-// Persists summary to disk and keeps it in memory for all future rounds.
-export function setSummaryContext(userId: string, content: string): void {
+export function getWorkingState(userId: string): WorkingState | null {
+  return getSession(userId).workingState;
+}
+
+export function setWorkingState(userId: string, state: WorkingState): void {
+  const updated = { ...state, updated_at: Date.now() };
+  getSession(userId).workingState = updated;
   ensureSessionDir();
-  fs.writeFileSync(summaryPath(userId), content, 'utf8');
-  getSession(userId).summaryContext = content;
+  writeFileAtomic.sync(workingStatePath(userId), JSON.stringify(updated, null, 2), 'utf8');
 }
 
-// Returns current summary (non-destructive — persists until next overflow).
-export function consumeSummaryContext(userId: string): string | null {
-  return getSession(userId).summaryContext;
-}
-
-export function buildSummaryPrompt(rounds: Round[]): string {
-  const lines = [
-    '以下是一段多輪對話的完整記錄。請將其壓縮成一段簡潔的摘要（300字以內），' +
-    '保留重要決策、關鍵資訊和結論，作為後續對話的背景。只輸出摘要內容，不要加任何說明或標題。',
-    '',
-  ];
-  for (const r of rounds) {
-    lines.push(`使用者：${r.userMessage}`);
-    lines.push(`${r.agent}：${r.agentResponse}`);
-    lines.push('');
-  }
-  return lines.join('\n');
-}
-
-export function getRecentRoundsContext(userId: string, n: number = 3): string | null {
+export function getRecentRoundsContext(userId: string, n: number = 5): string | null {
   const rounds = getSession(userId).rounds.slice(-n);
   if (rounds.length === 0) return null;
   const lines = ['# 近期對話記錄\n'];
@@ -126,6 +171,20 @@ export function getRecentRoundsContext(userId: string, n: number = 3): string | 
     lines.push('');
   }
   return lines.join('\n');
+}
+
+export function getAllWorkingStates(): Array<{ userId: string; state: WorkingState }> {
+  if (!fs.existsSync(SESSION_DIR)) return [];
+  const results: Array<{ userId: string; state: WorkingState }> = [];
+  for (const file of fs.readdirSync(SESSION_DIR)) {
+    if (!file.endsWith('.working_state.json')) continue;
+    const userId = file.replace('.working_state.json', '');
+    try {
+      const parsed = JSON.parse(fs.readFileSync(path.join(SESSION_DIR, file), 'utf8'));
+      if (isValidWorkingState(parsed)) results.push({ userId, state: parsed });
+    } catch {}
+  }
+  return results;
 }
 
 export function clearSessionCache(): void {
