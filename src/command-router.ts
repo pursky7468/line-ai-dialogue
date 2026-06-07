@@ -22,6 +22,11 @@ export interface RouteResult {
   agent?: 'claude' | 'agy';
 }
 
+export interface RouteOptions {
+  /** When true, await working-state update before returning (for test endpoints). */
+  awaitWorkingState?: boolean;
+}
+
 const CONTEXT_WINDOW_ROUNDS = parseInt(process.env.CONTEXT_WINDOW_ROUNDS ?? '5');
 
 const HELP_TEXT = `可用指令：
@@ -35,24 +40,6 @@ const HELP_TEXT = `可用指令：
 無前綴訊息將自動路由到適合的 agent（以 [由 X 處理] 標示）。
 收到自動路由回覆後可使用 Quick Reply 按鈕切換 agent。`;
 
-const WORKING_STATE_UPDATE_PROMPT = `請根據以下對話，更新並回傳工作狀態 JSON。
-
-欄位說明：
-- current_task: 目前正在進行的任務（字串）
-- key_terms: 重要技術術語、函數名、錯誤碼（字串陣列）
-- last_decision: 最近做出的重要決策（字串）
-- next_step: 預計的下一步行動（字串）
-- status: "working"（進行中）| "waiting_for_user"（等待使用者）| "idle"（閒置）
-- context_refs: 已讀取的 archive 檔案名稱（字串陣列）
-
-當前狀態：
-{CURRENT_STATE}
-
-剛才的對話：
-使用者：{USER_MESSAGE}
-agent：{AGENT_RESPONSE}
-
-請只回傳 JSON，不要加任何說明文字。`;
 
 function buildWorkingStateBlock(state: WorkingState): string {
   return `# 工作狀態\n\n${JSON.stringify(state, null, 2)}\n\n---\n\n`;
@@ -64,10 +51,37 @@ function buildArchiveHint(userId: string): string {
   return `\n\n> 完整對話歷史存於 ${paths[0].replace(/[^/\\]*$/, '')}，如需查閱歷史細節可自行讀取。\n\n`;
 }
 
-function extractJson(response: string): unknown {
-  const match = response.match(/\{[\s\S]*\}/);
-  if (!match) return null;
-  try { return JSON.parse(match[0]); } catch { return null; }
+
+// Heuristic working-state extraction — deterministic, no external calls, no stall risk.
+// LLM-based upgrade possible when a reliable lightweight API path is available.
+function extractWorkingStateHeuristic(userId: string, round: Round): WorkingState {
+  const current = getWorkingState(userId) ?? { ...DEFAULT_WORKING_STATE };
+
+  // Technical terms: camelCase, PascalCase compound, snake_case, XxxError, --flags, .ts/.js/.json paths
+  const techPattern = /[A-Z][a-z]+(?:[A-Z][a-z]+)+|[a-z]+(?:_[a-z]+)+|\b[A-Z]{2,}(?:[A-Z][a-z]+)+|\w+(?:Error|Exception|Timeout)\b|--[\w-]+|[\w./]+\.(?:ts|js|json|md)\b/g;
+  const combined = round.userMessage + ' ' + round.agentResponse.slice(0, 1000);
+  const extracted = [...new Set(combined.match(techPattern) ?? [])];
+  const key_terms = [...new Set([...current.key_terms, ...extracted])].slice(0, 20);
+
+  // Status from agent response keywords
+  const lower = round.agentResponse.toLowerCase();
+  const isDone = /完成|done|已解決|成功/.test(lower);
+  const isWaiting = /請問|你想|你希望|需要你|需要您|請提供|哪種/.test(lower);
+  const status: WorkingState['status'] = isDone ? 'idle' : isWaiting ? 'waiting_for_user' : 'working';
+
+  const sentences = round.agentResponse.split(/[。！？\n]/).map(s => s.trim()).filter(s => s.length > 10);
+  const last_decision = sentences[0]?.slice(0, 200) ?? current.last_decision;
+  const next_step = sentences.at(-1)?.slice(0, 200) ?? current.next_step;
+
+  return {
+    current_task: round.userMessage.slice(0, 200),
+    key_terms,
+    last_decision,
+    next_step,
+    status,
+    context_refs: current.context_refs,
+    updated_at: Date.now(),
+  };
 }
 
 // Per-userId write lock to prevent concurrent working_state writes
@@ -77,22 +91,8 @@ async function updateWorkingState(userId: string, lastRound: Round): Promise<voi
   const prev = wsLocks.get(userId) ?? Promise.resolve();
   const next = prev.then(async () => {
     try {
-      const current = getWorkingState(userId) ?? { ...DEFAULT_WORKING_STATE };
-      const prompt = WORKING_STATE_UPDATE_PROMPT
-        .replace('{CURRENT_STATE}', JSON.stringify(current, null, 2))
-        .replace('{USER_MESSAGE}', lastRound.userMessage)
-        .replace('{AGENT_RESPONSE}', lastRound.agentResponse.slice(0, 800));
-      const response = await runClaude(prompt);
-      if (response.startsWith('[claude ')) {
-        console.error('[working-state] update error, keeping previous state:', response.slice(0, 80));
-        return;
-      }
-      const parsed = extractJson(response);
-      if (!isValidWorkingState(parsed)) {
-        console.error('[working-state] invalid schema, keeping previous state');
-        return;
-      }
-      setWorkingState(userId, parsed);
+      const updated = extractWorkingStateHeuristic(userId, lastRound);
+      setWorkingState(userId, updated);
     } catch (err) {
       console.error('[working-state] update failed:', err instanceof Error ? err.message : String(err));
     }
@@ -121,7 +121,7 @@ async function callAgent(userId: string, agent: 'claude' | 'agy', prompt: string
   return response;
 }
 
-export async function route(text: string, userId: string): Promise<RouteResult> {
+export async function route(text: string, userId: string, opts: RouteOptions = {}): Promise<RouteResult> {
   const trimmed = text.trim();
 
   if (trimmed.startsWith('/')) {
@@ -136,7 +136,8 @@ export async function route(text: string, userId: string): Promise<RouteResult> 
         const response = await callAgent(userId, 'claude', args);
         const round: Round = { userMessage: args, agent: 'claude', agentResponse: response, timestamp: Date.now() };
         addRound(userId, args, 'claude', response);
-        void updateWorkingState(userId, round);
+        if (opts.awaitWorkingState) await updateWorkingState(userId, round);
+        else void updateWorkingState(userId, round);
         return { text: response, agent: 'claude' };
       }
 
@@ -146,7 +147,8 @@ export async function route(text: string, userId: string): Promise<RouteResult> 
         const response = await callAgent(userId, 'agy', args);
         const round: Round = { userMessage: args, agent: 'agy', agentResponse: response, timestamp: Date.now() };
         addRound(userId, args, 'agy', response);
-        void updateWorkingState(userId, round);
+        if (opts.awaitWorkingState) await updateWorkingState(userId, round);
+        else void updateWorkingState(userId, round);
         return { text: response, agent: 'agy' };
       }
 
@@ -168,7 +170,8 @@ export async function route(text: string, userId: string): Promise<RouteResult> 
         const result = await callAgent(userId, target, lastMsg);
         const round: Round = { userMessage: lastMsg, agent: target, agentResponse: result, timestamp: Date.now() };
         addRound(userId, lastMsg, target, result);
-        void updateWorkingState(userId, round);
+        if (opts.awaitWorkingState) await updateWorkingState(userId, round);
+        else void updateWorkingState(userId, round);
         return { text: `[由 ${target} 處理]\n${result}`, agent: target };
       }
 
@@ -194,6 +197,7 @@ export async function route(text: string, userId: string): Promise<RouteResult> 
   const response = await callAgent(userId, agent, trimmed);
   const round: Round = { userMessage: trimmed, agent, agentResponse: response, timestamp: Date.now() };
   addRound(userId, trimmed, agent, response);
-  void updateWorkingState(userId, round);
+  if (opts.awaitWorkingState) await updateWorkingState(userId, round);
+  else void updateWorkingState(userId, round);
   return { text: `[由 ${agent} 處理]\n${response}`, agent };
 }

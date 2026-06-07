@@ -2,7 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import { validateSignature, messagingApi } from '@line/bot-sdk';
 import { checkAllowedUserIds, isAllowed } from './uid-guard';
-import { route, RouteResult } from './command-router';
+import { route, RouteResult, RouteOptions } from './command-router';
 import { clearSessionCache, getAllWorkingStates, getWorkingState } from './session-store';
 
 const PORT = parseInt(process.env.PORT ?? '3000');
@@ -134,7 +134,7 @@ app.post('/internal/test', express.json(), async (req, res) => {
     return;
   }
   try {
-    const result = await route(text, userId);
+    const result = await route(text, userId, { awaitWorkingState: true });
     res.json({ ...result, workingState: getWorkingState(userId) });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
