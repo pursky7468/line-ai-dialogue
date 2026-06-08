@@ -229,7 +229,7 @@ export function runClaudeSession(prompt: string, sessionId?: string): Promise<Cl
   return new Promise((resolve) => {
     const proc = pty.spawn(cmd, args, {
       name: 'xterm-color',
-      cols: 220,
+      cols: 32000,
       rows: 50,
       cwd: WORK_DIR,
       env: process.env as Record<string, string>,
