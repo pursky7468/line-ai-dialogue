@@ -214,11 +214,93 @@ function resolveCmd(name: string): { cmd: string; wrap: boolean } {
 const CLAUDE = resolveCmd('claude');
 const AGY = resolveCmd('agy');
 
-export function runClaude(prompt: string): Promise<string> {
+export interface ClaudeSessionResult {
+  text: string;
+  sessionId: string;
+}
+
+export function runClaudeSession(prompt: string, sessionId?: string): Promise<ClaudeSessionResult> {
+  const extra = ['--output-format', 'stream-json', '--verbose'];
+  if (sessionId) extra.push('--resume', sessionId);
   const [cmd, args] = CLAUDE.wrap
-    ? ['cmd.exe', ['/c', CLAUDE.cmd, '-p', prompt]]
-    : [CLAUDE.cmd, ['-p', prompt]];
-  return runWithPty(cmd, args, 'claude');
+    ? ['cmd.exe', ['/c', CLAUDE.cmd, '-p', prompt, ...extra]]
+    : [CLAUDE.cmd, ['-p', prompt, ...extra]];
+
+  return new Promise((resolve) => {
+    const proc = pty.spawn(cmd, args, {
+      name: 'xterm-color',
+      cols: 220,
+      rows: 50,
+      cwd: WORK_DIR,
+      env: process.env as Record<string, string>,
+    });
+
+    let lineBuffer = '';
+    let settled = false;
+
+    const settle = (result: ClaudeSessionResult) => {
+      if (settled) return;
+      settled = true;
+      clearInterval(pidPoller);
+      clearTimeout(hardTimer);
+      resolve(result);
+    };
+
+    proc.onData((data) => {
+      lineBuffer += data;
+      const lines = lineBuffer.split('\n');
+      lineBuffer = lines.pop() ?? '';
+      for (const raw of lines) {
+        const raw2 = stripAnsi(raw);
+        const startIdx = raw2.indexOf('{');
+        const endIdx = raw2.lastIndexOf('}');
+        if (startIdx === -1 || endIdx <= startIdx) continue;
+        try {
+          const ev = JSON.parse(raw2.substring(startIdx, endIdx + 1));
+          if (ev.type === 'result') {
+            settle({
+              text: ev.is_error ? `[claude error]\n${ev.result ?? ''}` : (ev.result ?? '（無輸出）'),
+              sessionId: ev.session_id ?? sessionId ?? '',
+            });
+          }
+        } catch { /* partial or non-JSON line */ }
+      }
+    });
+
+    const pid = proc.pid;
+    const pidPoller = setInterval(() => {
+      try { process.kill(pid, 0); }
+      catch (err: unknown) {
+        if ((err as NodeJS.ErrnoException).code === 'ESRCH') try { proc.kill(); } catch {}
+      }
+    }, 1000);
+
+    const CLAUDE_TIMEOUT_MS = 300_000;
+    const hardTimer = setTimeout(() => {
+      try { proc.kill(); } catch {}
+      settle({ text: `[claude 逾時 ${CLAUDE_TIMEOUT_MS / 1000}s]`, sessionId: sessionId ?? '' });
+    }, CLAUDE_TIMEOUT_MS);
+
+    proc.onExit(({ exitCode }) => {
+      if (settled) return;
+      const remaining = stripAnsi(lineBuffer);
+      const remStart = remaining.indexOf('{');
+      const remEnd = remaining.lastIndexOf('}');
+      if (remStart !== -1 && remEnd > remStart) {
+        try {
+          const ev = JSON.parse(remaining.substring(remStart, remEnd + 1));
+          if (ev.type === 'result') {
+            settle({
+              text: ev.is_error ? `[claude error]\n${ev.result ?? ''}` : (ev.result ?? '（無輸出）'),
+              sessionId: ev.session_id ?? sessionId ?? '',
+            });
+            return;
+          }
+        } catch {}
+      }
+      settle({ text: `[claude 執行失敗 exit ${exitCode}]\n${remaining}`, sessionId: sessionId ?? '' });
+    });
+  });
 }
 
 const AGY_TIMEOUT_MS = 120_000;

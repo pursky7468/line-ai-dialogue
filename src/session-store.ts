@@ -3,190 +3,96 @@ import * as path from 'path';
 import writeFileAtomic from 'write-file-atomic';
 
 const WORK_DIR = process.env.WORK_DIR ?? process.cwd();
-const SESSION_DIR = path.join(WORK_DIR, 'cache', 'sessions');
-export const MAX_ROUNDS = 10;
+const SESSIONS_DIR = path.join(WORK_DIR, 'cache', 'sessions');
 
-export interface Round {
+export interface AgentRound {
   userMessage: string;
-  agentResponse: string;
   agent: 'claude' | 'agy';
-  timestamp: number;
+  agentResponse: string;
 }
 
-export interface WorkingState {
-  current_task: string;
-  key_terms: string[];
-  last_decision: string;
-  next_step: string;
-  status: 'working' | 'waiting_for_user' | 'idle';
-  context_refs: string[];
-  updated_at: number;
+interface UserSession {
+  claudeSessionId?: string;
+  rounds: AgentRound[];    // ephemeral ring buffer — agy context only
+  lastMessage?: string;
 }
 
-export const DEFAULT_WORKING_STATE: WorkingState = {
-  current_task: '',
-  key_terms: [],
-  last_decision: '',
-  next_step: '',
-  status: 'working',
-  context_refs: [],
-  updated_at: 0,
-};
+const MAX_ROUNDS = 5;
+const sessions = new Map<string, UserSession>();
 
-export function isValidWorkingState(obj: unknown): obj is WorkingState {
-  if (!obj || typeof obj !== 'object') return false;
-  const o = obj as Record<string, unknown>;
-  return (
-    typeof o.current_task === 'string' &&
-    Array.isArray(o.key_terms) &&
-    typeof o.last_decision === 'string' &&
-    typeof o.next_step === 'string' &&
-    (o.status === 'working' || o.status === 'waiting_for_user' || o.status === 'idle') &&
-    Array.isArray(o.context_refs)
-  );
+function sessionFile(userId: string): string {
+  return path.join(SESSIONS_DIR, `${userId}.session.json`);
 }
 
-interface Session {
-  rounds: Round[];
-  lastMessage: string;
-  workingState: WorkingState | null;
-}
-
-const sessions = new Map<string, Session>();
-
-function ensureSessionDir(): void {
-  if (!fs.existsSync(SESSION_DIR)) {
-    fs.mkdirSync(SESSION_DIR, { recursive: true });
+function loadFromDisk(userId: string): Pick<UserSession, 'claudeSessionId'> {
+  try {
+    const raw = fs.readFileSync(sessionFile(userId), 'utf8');
+    const data = JSON.parse(raw);
+    return { claudeSessionId: typeof data.claudeSessionId === 'string' ? data.claudeSessionId : undefined };
+  } catch {
+    return {};
   }
 }
 
-function roundsPath(userId: string): string {
-  return path.join(SESSION_DIR, `${userId}.rounds.json`);
+function saveToDisk(userId: string, claudeSessionId: string): void {
+  try {
+    fs.mkdirSync(SESSIONS_DIR, { recursive: true });
+    writeFileAtomic.sync(sessionFile(userId), JSON.stringify({ claudeSessionId }), 'utf8');
+  } catch { /* non-fatal */ }
 }
 
-function workingStatePath(userId: string): string {
-  return path.join(SESSION_DIR, `${userId}.working_state.json`);
-}
-
-function archiveDir(userId: string): string {
-  return path.join(SESSION_DIR, `${userId}-archive`);
-}
-
-function archiveMonthlyPath(userId: string): string {
-  const now = new Date();
-  const ym = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
-  return path.join(archiveDir(userId), `${ym}.jsonl`);
-}
-
-function saveRounds(userId: string, rounds: Round[]): void {
-  ensureSessionDir();
-  fs.writeFileSync(roundsPath(userId), JSON.stringify(rounds, null, 2), 'utf8');
-}
-
-function getSession(userId: string): Session {
+function getSession(userId: string): UserSession {
   if (!sessions.has(userId)) {
-    const session: Session = { rounds: [], lastMessage: '', workingState: null };
-    const rp = roundsPath(userId);
-    if (fs.existsSync(rp)) {
-      try { session.rounds = JSON.parse(fs.readFileSync(rp, 'utf8')); } catch {}
-    }
-    const wp = workingStatePath(userId);
-    if (fs.existsSync(wp)) {
-      try {
-        const parsed = JSON.parse(fs.readFileSync(wp, 'utf8'));
-        if (isValidWorkingState(parsed)) session.workingState = parsed;
-      } catch {}
-    }
-    sessions.set(userId, session);
+    const { claudeSessionId } = loadFromDisk(userId);
+    sessions.set(userId, { claudeSessionId, rounds: [] });
   }
   return sessions.get(userId)!;
 }
 
-export function setLastMessage(userId: string, message: string): void {
-  getSession(userId).lastMessage = message;
+export function getClaudeSessionId(userId: string): string | undefined {
+  return getSession(userId).claudeSessionId;
 }
 
-export function getLastMessage(userId: string): string {
+export function setClaudeSessionId(userId: string, id: string): void {
+  const s = getSession(userId);
+  s.claudeSessionId = id;
+  saveToDisk(userId, id);
+}
+
+export function addRound(
+  userId: string,
+  userMessage: string,
+  agent: 'claude' | 'agy',
+  agentResponse: string,
+): void {
+  const s = getSession(userId);
+  s.rounds.push({ userMessage, agent, agentResponse });
+  if (s.rounds.length > MAX_ROUNDS) s.rounds.shift();
+}
+
+export function getRounds(userId: string): AgentRound[] {
+  return getSession(userId).rounds;
+}
+
+export function setLastMessage(userId: string, msg: string): void {
+  getSession(userId).lastMessage = msg;
+}
+
+export function getLastMessage(userId: string): string | undefined {
   return getSession(userId).lastMessage;
 }
 
-export function getRecentAgents(userId: string, n: number = 5): ('claude' | 'agy')[] {
-  return getSession(userId).rounds.slice(-n).map(r => r.agent);
-}
-
-// Returns rounds copy if overflow threshold reached, null otherwise. Pure peek — no side effects.
-export function checkOverflow(userId: string): Round[] | null {
-  const session = getSession(userId);
-  if (session.rounds.length >= MAX_ROUNDS) {
-    return [...session.rounds];
-  }
-  return null;
-}
-
-export function archiveRounds(userId: string): void {
-  const session = getSession(userId);
-  if (session.rounds.length === 0) return;
-  const dir = archiveDir(userId);
-  fs.mkdirSync(dir, { recursive: true });
-  const jsonlPath = archiveMonthlyPath(userId);
-  const lines = session.rounds.map(r => JSON.stringify(r)).join('\n') + '\n';
-  fs.appendFileSync(jsonlPath, lines, 'utf8');
-  session.rounds = [];
-  saveRounds(userId, []);
-}
-
-export function getArchivePaths(userId: string): string[] {
-  const dir = archiveDir(userId);
-  if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir)
-    .filter(f => f.endsWith('.jsonl'))
-    .map(f => path.join(dir, f))
-    .sort();
-}
-
-export function addRound(userId: string, userMessage: string, agent: 'claude' | 'agy', agentResponse: string): void {
-  const session = getSession(userId);
-  session.rounds.push({ userMessage, agentResponse, agent, timestamp: Date.now() });
-  saveRounds(userId, session.rounds);
-}
-
-export function getWorkingState(userId: string): WorkingState | null {
-  return getSession(userId).workingState;
-}
-
-export function setWorkingState(userId: string, state: WorkingState): void {
-  const updated = { ...state, updated_at: Date.now() };
-  getSession(userId).workingState = updated;
-  ensureSessionDir();
-  writeFileAtomic.sync(workingStatePath(userId), JSON.stringify(updated, null, 2), 'utf8');
-}
-
-export function getRecentRoundsContext(userId: string, n: number = 5): string | null {
-  const rounds = getSession(userId).rounds.slice(-n);
-  if (rounds.length === 0) return null;
-  const lines = ['# 近期對話記錄\n'];
-  for (const r of rounds) {
-    lines.push(`使用者：${r.userMessage}`);
-    lines.push(`${r.agent}：${r.agentResponse}`);
-    lines.push('');
-  }
-  return lines.join('\n');
-}
-
-export function getAllWorkingStates(): Array<{ userId: string; state: WorkingState }> {
-  if (!fs.existsSync(SESSION_DIR)) return [];
-  const results: Array<{ userId: string; state: WorkingState }> = [];
-  for (const file of fs.readdirSync(SESSION_DIR)) {
-    if (!file.endsWith('.working_state.json')) continue;
-    const userId = file.replace('.working_state.json', '');
-    try {
-      const parsed = JSON.parse(fs.readFileSync(path.join(SESSION_DIR, file), 'utf8'));
-      if (isValidWorkingState(parsed)) results.push({ userId, state: parsed });
-    } catch {}
-  }
-  return results;
+export function getRecentAgents(userId: string): ('claude' | 'agy')[] {
+  return getSession(userId).rounds.map(r => r.agent);
 }
 
 export function clearSessionCache(): void {
   sessions.clear();
+  try {
+    if (fs.existsSync(SESSIONS_DIR)) {
+      for (const f of fs.readdirSync(SESSIONS_DIR)) {
+        if (f.endsWith('.session.json')) fs.unlinkSync(path.join(SESSIONS_DIR, f));
+      }
+    }
+  } catch { /* non-fatal */ }
 }

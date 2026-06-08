@@ -2,8 +2,8 @@ import 'dotenv/config';
 import express from 'express';
 import { validateSignature, messagingApi } from '@line/bot-sdk';
 import { checkAllowedUserIds, isAllowed } from './uid-guard';
-import { route, RouteResult, RouteOptions } from './command-router';
-import { clearSessionCache, getAllWorkingStates, getWorkingState } from './session-store';
+import { route, RouteResult } from './command-router';
+import { clearSessionCache, getClaudeSessionId, getRounds } from './session-store';
 
 const PORT = parseInt(process.env.PORT ?? '3000');
 const CHANNEL_SECRET = process.env.LINE_CHANNEL_SECRET!;
@@ -134,15 +134,15 @@ app.post('/internal/test', express.json(), async (req, res) => {
     return;
   }
   try {
-    const result = await route(text, userId, { awaitWorkingState: true });
-    res.json({ ...result, workingState: getWorkingState(userId) });
+    const result = await route(text, userId);
+    res.json({ ...result, claudeSessionId: getClaudeSessionId(userId) });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     res.status(500).json({ error: msg });
   }
 });
 
-app.get('/internal/working-state', (req, res) => {
+app.get('/internal/session-info', (req, res) => {
   const ip = req.socket.remoteAddress ?? '';
   if (ip !== '127.0.0.1' && ip !== '::1' && ip !== '::ffff:127.0.0.1') {
     res.sendStatus(403); return;
@@ -151,7 +151,7 @@ app.get('/internal/working-state', (req, res) => {
   if (!userId || typeof userId !== 'string') {
     res.status(400).json({ error: 'userId query param required' }); return;
   }
-  res.json(getWorkingState(userId) ?? null);
+  res.json({ claudeSessionId: getClaudeSessionId(userId), rounds: getRounds(userId) });
 });
 
 app.post('/internal/clear-cache', (req, res) => {
@@ -164,29 +164,8 @@ app.post('/internal/clear-cache', (req, res) => {
   res.json({ ok: true });
 });
 
-async function resumeWorkingSessions(lineClient: messagingApi.MessagingApiClient): Promise<void> {
-  const RESUME_WINDOW_MS = 24 * 60 * 60 * 1000;
-  const now = Date.now();
-  const candidates = getAllWorkingStates().filter(
-    ({ state }) => state.status === 'working' && (now - (state.updated_at ?? 0)) < RESUME_WINDOW_MS
-  );
-  if (candidates.length === 0) return;
-  log('INFO', `Auto-resume: ${candidates.length} working session(s) found`);
-  for (const { userId } of candidates) {
-    try {
-      const result = await route('根據工作狀態，請繼續之前的工作。', userId);
-      const chunks = splitOutput(result.text);
-      await lineClient.pushMessage({ to: userId, messages: buildMessages(chunks, result) });
-      log('INFO', `Auto-resume: pushed to ${userId}`);
-    } catch (err: unknown) {
-      log('ERROR', `Auto-resume failed for ${userId}: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }
-}
-
 const server = app.listen(PORT, () => {
   log('INFO', `Server listening on port ${PORT}`);
-  resumeWorkingSessions(client).catch((err: Error) => log('ERROR', `resumeWorkingSessions: ${err.message}`));
 });
 
 server.on('error', (err: NodeJS.ErrnoException) => {
