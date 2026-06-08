@@ -219,7 +219,19 @@ export interface ClaudeSessionResult {
   sessionId: string;
 }
 
-export function runClaudeSession(prompt: string, sessionId?: string): Promise<ClaudeSessionResult> {
+const activeClaudeProcs = new Map<string, pty.IPty>();
+
+export function cancelClaudeSession(userId: string): boolean {
+  const proc = activeClaudeProcs.get(userId);
+  if (!proc) return false;
+  try { proc.kill(); } catch {}
+  activeClaudeProcs.delete(userId);
+  return true;
+}
+
+const CLAUDE_TIMEOUT_MS = parseInt(process.env.CLAUDE_TIMEOUT_MS ?? '600000');
+
+export function runClaudeSession(prompt: string, sessionId?: string, userId?: string): Promise<ClaudeSessionResult> {
   // cmd.exe /c treats \n as command separators; replace with space to keep meaning
   const safePrompt = prompt.replace(/\r?\n/g, ' ');
   const extra = ['--output-format', 'stream-json', '--verbose'];
@@ -237,12 +249,15 @@ export function runClaudeSession(prompt: string, sessionId?: string): Promise<Cl
       env: process.env as Record<string, string>,
     });
 
+    if (userId) activeClaudeProcs.set(userId, proc);
+
     let lineBuffer = '';
     let settled = false;
 
     const settle = (result: ClaudeSessionResult) => {
       if (settled) return;
       settled = true;
+      if (userId) activeClaudeProcs.delete(userId);
       clearInterval(pidPoller);
       clearTimeout(hardTimer);
       resolve(result);
@@ -277,7 +292,6 @@ export function runClaudeSession(prompt: string, sessionId?: string): Promise<Cl
       }
     }, 1000);
 
-    const CLAUDE_TIMEOUT_MS = 300_000;
     const hardTimer = setTimeout(() => {
       try { proc.kill(); } catch {}
       settle({ text: `[claude 逾時 ${CLAUDE_TIMEOUT_MS / 1000}s]`, sessionId: sessionId ?? '' });

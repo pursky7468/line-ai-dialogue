@@ -1,4 +1,4 @@
-import { runClaudeSession, runAgy, runShell, runGit, runRestart } from './cli-executor';
+import { runClaudeSession, runAgy, runShell, runGit, runRestart, cancelClaudeSession } from './cli-executor';
 import { classify } from './intent-classifier';
 import {
   addRound,
@@ -20,6 +20,7 @@ const HELP_TEXT = `可用指令：
 /agy <prompt>    — 強制由 Agy CLI 處理
 /run <指令>      — 執行 shell 指令
 /git <指令>      — 執行 git 指令
+/cancel          — 取消目前執行中的 Claude 任務
 /restart         — 重啟伺服器與 tunnel
 /help            — 顯示此說明
 
@@ -37,7 +38,7 @@ function buildAgyPrompt(userId: string, prompt: string): string {
 
 async function callClaude(userId: string, prompt: string): Promise<string> {
   const sessionId = getClaudeSessionId(userId);
-  const result = await runClaudeSession(prompt, sessionId);
+  const result = await runClaudeSession(prompt, sessionId, userId);
   if (result.sessionId) setClaudeSessionId(userId, result.sessionId);
   addRound(userId, prompt, 'claude', result.text);
   return result.text;
@@ -92,6 +93,11 @@ export async function route(text: string, userId: string): Promise<RouteResult> 
           ? await callClaude(userId, lastMsg)
           : await callAgy(userId, lastMsg);
         return { text: `[由 ${target} 處理]\n${response}`, agent: target };
+      }
+
+      case 'cancel': {
+        const cancelled = cancelClaudeSession(userId);
+        return { text: cancelled ? '✅ 已取消執行中的 Claude 任務。' : '目前沒有執行中的 Claude 任務。' };
       }
 
       case 'restart':

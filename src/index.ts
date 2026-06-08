@@ -4,6 +4,7 @@ import { validateSignature, messagingApi } from '@line/bot-sdk';
 import { checkAllowedUserIds, isAllowed } from './uid-guard';
 import { route, RouteResult } from './command-router';
 import { clearSessionCache, getClaudeSessionId, getRounds } from './session-store';
+import { cancelClaudeSession } from './cli-executor';
 
 const PORT = parseInt(process.env.PORT ?? '3000');
 const CHANNEL_SECRET = process.env.LINE_CHANNEL_SECRET!;
@@ -66,6 +67,9 @@ function log(level: 'INFO' | 'WARN' | 'ERROR', msg: string) {
 checkAllowedUserIds();
 
 const client = new messagingApi.MessagingApiClient({ channelAccessToken: CHANNEL_TOKEN });
+
+// Track users with an active long-running execution (Claude/agy)
+const executingUsers = new Set<string>();
 const app = express();
 
 app.post('/webhook', express.raw({ type: '*/*' }), (req, res) => {
@@ -102,24 +106,45 @@ async function handleEvent(event: LineTextMessageEvent) {
   }
 
   const text = event.message.text;
+  const trimmedText = text.trim();
   log('INFO', `CMD  << ${text}`);
+
+  // /cancel bypasses the executing-user guard and kills the active process
+  if (trimmedText.toLowerCase() === '/cancel') {
+    const cancelled = cancelClaudeSession(userId);
+    executingUsers.delete(userId);
+    await client.replyMessage({
+      replyToken: event.replyToken,
+      messages: [{ type: 'text', text: cancelled ? '✅ 已取消執行中的任務。' : '目前沒有執行中的任務。' }],
+    });
+    return;
+  }
+
+  // Reject new messages while a task is running for this user
+  if (executingUsers.has(userId)) {
+    await client.replyMessage({
+      replyToken: event.replyToken,
+      messages: [{ type: 'text', text: '⏳ 上一個任務還在執行中，請稍候。\n發送 /cancel 可強制取消。' }],
+    });
+    return;
+  }
 
   await client.replyMessage({
     replyToken: event.replyToken,
     messages: [{ type: 'text', text: '✅ 指令已受理，執行中...' }],
   });
 
+  executingUsers.add(userId);
   const start = Date.now();
-  const result = await route(text, userId);
-  const elapsed = ((Date.now() - start) / 1000).toFixed(1);
-  const chunks = splitOutput(result.text);
-
-  log('INFO', `DONE >> ${elapsed}s | agent=${result.agent ?? 'n/a'} | ${chunks[0].slice(0, 80).replace(/\n/g, '↵')}`);
-
-  await client.pushMessage({
-    to: userId,
-    messages: buildMessages(chunks, result),
-  });
+  try {
+    const result = await route(text, userId);
+    const elapsed = ((Date.now() - start) / 1000).toFixed(1);
+    const chunks = splitOutput(result.text);
+    log('INFO', `DONE >> ${elapsed}s | agent=${result.agent ?? 'n/a'} | ${chunks[0].slice(0, 80).replace(/\n/g, '↵')}`);
+    await client.pushMessage({ to: userId, messages: buildMessages(chunks, result) });
+  } finally {
+    executingUsers.delete(userId);
+  }
 }
 
 app.post('/internal/test', express.json(), async (req, res) => {
