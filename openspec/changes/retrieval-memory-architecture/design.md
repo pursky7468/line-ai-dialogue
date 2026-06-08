@@ -26,13 +26,16 @@
 選擇原因（agy review 確認）：JSONL append-only 寫入只需 `fs.appendFile`，不讀取全檔後重寫，Windows 環境下無檔案鎖定風險；月度分檔讓 agent 能直接定位「上個月的歷史」；每行是獨立 JSON，損毀單行不影響其他行。  
 注意：`write-file-atomic` 庫適用於需要原子重寫的檔案（如 working_state.json）；JSONL archive 用 appendFile 即可，不需 atomic write。
 
-### D2：Working state 更新用獨立 API call（Option 1）
+### D2：Working state 更新用 heuristic 萃取（Phase 1）
 
-替代方案：A. agent 主回覆附帶 JSON 欄位；B. heuristic 從 response 萃取。  
+替代方案：A. agent 主回覆附帶 JSON 欄位；B. runClaude 二次呼叫；C. Anthropic API 直呼。  
 選擇原因：  
-- Option A 需要 prompt engineering 且格式難以強制
-- Option B 準確度不可靠（正規表達式無法捕捉 LLM 自由文字）
-- Option 1 最可靠，每輪增加一次輕量 API call（約 200-500 tokens），成本可接受
+- Option A 需要 prompt engineering 且格式難以強制  
+- Option B（runClaude）：測試中出現 PTY 第二 session 初始化 stall（`partial: ""`），根本原因未確認  
+- Option C（Anthropic API 直呼）：此環境使用 OAuth，無 `ANTHROPIC_API_KEY`，且需使用者明確授權  
+- Heuristic（regex 萃取技術術語 + 關鍵字判斷 status）：確定性高、零外部依賴、每輪即時完成  
+
+未來升級路徑：若 runClaude stall 根本原因確認並修復，可改為 runClaude + heuristic fallback 以提升萃取語意品質。
 
 ### D3：Working state 更新失敗不阻斷主流程
 
