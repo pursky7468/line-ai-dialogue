@@ -46,9 +46,19 @@ async function callClaude(userId: string, prompt: string): Promise<string> {
 
 async function callAgy(userId: string, prompt: string): Promise<string> {
   const fullPrompt = buildAgyPrompt(userId, prompt);
-  const response = await runAgy(fullPrompt);
-  addRound(userId, prompt, 'agy', response);
-  return response;
+  const agyResponse = await runAgy(fullPrompt);
+  addRound(userId, prompt, 'agy', agyResponse);
+
+  // Pipe agy review into Claude for final synthesis
+  const claudePrompt =
+    `[Agy 獨立 review 結果]\n${agyResponse}\n\n` +
+    `[使用者原始請求]\n${prompt}\n\n` +
+    `請根據 agy 的 review 意見整合後回覆使用者，不需重複列出 agy 的原文。`;
+  const sessionId = getClaudeSessionId(userId);
+  const result = await runClaudeSession(claudePrompt, sessionId, userId);
+  if (result.sessionId) setClaudeSessionId(userId, result.sessionId);
+  addRound(userId, claudePrompt, 'claude', result.text);
+  return result.text;
 }
 
 export async function route(text: string, userId: string): Promise<RouteResult> {
@@ -122,5 +132,6 @@ export async function route(text: string, userId: string): Promise<RouteResult> 
   const response = agent === 'claude'
     ? await callClaude(userId, trimmed)
     : await callAgy(userId, trimmed);
-  return { text: `[由 ${agent} 處理]\n${response}`, agent };
+  const label = agent === 'agy' ? 'agy→claude' : 'claude';
+  return { text: `[由 ${label} 處理]\n${response}`, agent };
 }
