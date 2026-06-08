@@ -220,11 +220,13 @@ export interface ClaudeSessionResult {
 }
 
 export function runClaudeSession(prompt: string, sessionId?: string): Promise<ClaudeSessionResult> {
+  // cmd.exe /c treats \n as command separators; replace with space to keep meaning
+  const safePrompt = prompt.replace(/\r?\n/g, ' ');
   const extra = ['--output-format', 'stream-json', '--verbose'];
   if (sessionId) extra.push('--resume', sessionId);
   const [cmd, args] = CLAUDE.wrap
-    ? ['cmd.exe', ['/c', CLAUDE.cmd, '-p', prompt, ...extra]]
-    : [CLAUDE.cmd, ['-p', prompt, ...extra]];
+    ? ['cmd.exe', ['/c', CLAUDE.cmd, '-p', safePrompt, ...extra]]
+    : [CLAUDE.cmd, ['-p', safePrompt, ...extra]];
 
   return new Promise((resolve) => {
     const proc = pty.spawn(cmd, args, {
@@ -298,6 +300,15 @@ export function runClaudeSession(prompt: string, sessionId?: string): Promise<Cl
           }
         } catch {}
       }
+      const ts = new Date().toISOString().replace('T', ' ').slice(0, 19);
+      writeDebugLog([
+        `\n${'='.repeat(60)}`,
+        `[${ts}] claude exit-without-result DIAGNOSTIC`,
+        `exitCode: ${exitCode} | lineBuffer bytes: ${lineBuffer.length}`,
+        `--- remaining buffer (last 500 chars) ---`,
+        remaining.slice(-500) || '(empty)',
+        `${'='.repeat(60)}\n`,
+      ].join('\n'));
       settle({ text: `[claude 執行失敗 exit ${exitCode}]\n${remaining}`, sessionId: sessionId ?? '' });
     });
   });
