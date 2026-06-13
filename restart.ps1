@@ -18,6 +18,13 @@ if ($ServerPid -gt 0) {
     & taskkill.exe /F /T /PID $ServerPid 2>$null
 }
 
+# Fallback: kill whatever is still holding port 3000
+Start-Sleep -Seconds 1
+$portPid = (Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1).OwningProcess
+if ($portPid -and $portPid -ne $ServerPid) {
+    & taskkill.exe /F /T /PID $portPid 2>$null
+}
+
 # Wait for port 3000 to be released
 Start-Sleep -Seconds 2
 
