@@ -8,6 +8,7 @@ import {
   getRecentAgents,
   getClaudeSessionId,
   setClaudeSessionId,
+  clearUserSession,
 } from './session-store';
 
 export interface RouteResult {
@@ -21,6 +22,7 @@ const HELP_TEXT = `可用指令：
 /run <指令>      — 執行 shell 指令
 /git <指令>      — 執行 git 指令
 /cancel          — 取消目前執行中的 Claude 任務
+/new             — 清除 Claude session，開始全新對話（無記憶）
 /restart         — 重啟伺服器與 tunnel
 /help            — 顯示此說明
 
@@ -108,6 +110,11 @@ export async function route(text: string, userId: string): Promise<RouteResult> 
       case 'cancel': {
         const cancelled = cancelClaudeSession(userId);
         return { text: cancelled ? '✅ 已取消執行中的 Claude 任務。' : '目前沒有執行中的 Claude 任務。' };
+      }
+
+      case 'new': {
+        clearUserSession(userId);
+        return { text: '🆕 Session 已清除，下一則訊息將開始全新對話。' };
       }
 
       case 'restart':

@@ -86,6 +86,14 @@ export function getRecentAgents(userId: string): ('claude' | 'agy')[] {
   return getSession(userId).rounds.map(r => r.agent);
 }
 
+export function clearUserSession(userId: string): void {
+  sessions.delete(userId);
+  try {
+    const f = sessionFile(userId);
+    if (fs.existsSync(f)) fs.unlinkSync(f);
+  } catch { /* non-fatal */ }
+}
+
 export function clearSessionCache(): void {
   sessions.clear();
   try {
