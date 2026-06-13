@@ -53,9 +53,9 @@ cp .env.example .env
 ========================================
 ```
 
-將此 URL 貼入 LINE Developers Console → Messaging API → Webhook URL。
+啟動完成後 **`update-webhook.ps1`** 會自動將新 URL 更新至 LINE Developers Console，無需手動操作。
 
-> **每次重啟 URL 會變**，需重新更新 LINE Webhook URL。
+> 若自動更新失敗，log 會顯示 `WARN: Auto-update failed`，此時需手動至 LINE Developers Console 更新 Webhook URL。
 
 ### 手動啟動
 
@@ -93,9 +93,13 @@ npm run tunnel
 | `/agy <prompt>` | 呼叫 Agy CLI（`agy -p`） |
 | `/run <指令>` | 執行 PowerShell 指令 |
 | `/git <指令>` | 執行 git 指令 |
+| `/cancel` | 取消目前執行中的 Claude/agy 任務 |
+| `/new` | 清除 Claude session，開始全新對話 |
+| `/restart` | 重啟 server 與 Cloudflare Tunnel（並自動更新 webhook） |
+| `/switch claude` / `/switch agy` | 切換目前對話使用的 agent |
 | `/help` | 顯示指令列表 |
 
-> `/run` 使用 PowerShell 執行，支援 `ls`、`npm run build`、`echo` 等指令。
+> 無前綴訊息會自動路由至適合的 agent（Claude 或 agy），回覆附 Quick Reply 按鈕可切換。
 
 ## 環境變數
 
@@ -106,9 +110,7 @@ npm run tunnel
 | `ALLOWED_USER_IDS` | 白名單 UID（逗號分隔） | 必填 |
 | `WORK_DIR` | CLI 執行目錄 | server cwd |
 | `PORT` | Server 埠號 | 3000 |
-| `CLAUDE_TIMEOUT_MS` | claude 逾時 | 120000 |
-| `AGY_TIMEOUT_MS` | agy 逾時 | 120000 |
-| `RUN_TIMEOUT_MS` | run/git 逾時 | 30000 |
+| `RUN_TIMEOUT_MS` | run/git 逾時（ms） | 30000 |
 
 ## 安全機制
 
@@ -116,8 +118,16 @@ npm run tunnel
 - `ALLOWED_USER_IDS` 白名單，非授權 UID 靜默忽略
 - `/run` 指令任何人取得白名單 UID 後可執行 PowerShell，請確保 LINE 帳號安全
 
+## 其他端點
+
+| 端點 | 說明 |
+|---|---|
+| `POST /api/save/upload` | 遊戲存檔上傳（body: `{ syncCode, saveData }`） |
+| `GET /api/save/download?syncCode=XXX` | 遊戲存檔下載 |
+| `GET /` | 代理至本機 Vite dev server（port 5173），若未啟動則 fallback 至 `sanguo-nobody-village-mvp/dist` |
+
 ## 注意事項
 
-- Cloudflare Tunnel 快速通道每次重啟 URL 會變，需重新設定 LINE Webhook URL
+- Cloudflare Tunnel Quick Tunnel **每次 cloudflared 重啟 URL 就會改變**（不只是重開電腦），`start.bat` 和 `/restart` 都會自動更新
 - 固定 URL：申請免費 Cloudflare 帳號使用 Named Tunnel
-- 長時間指令（claude/agy）在 120 秒 timeout 後會強制終止並回傳逾時訊息
+- claude/agy 任務執行中可用 `/cancel` 強制取消；同一使用者同時只能有一個任務在跑

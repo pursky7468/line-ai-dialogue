@@ -48,7 +48,13 @@ echo  Webhook URL:
 echo  %URL%/webhook
 echo ========================================
 echo.
-echo Set this URL in LINE Developers Console ^> Webhook URL
+
+echo [4/4] Updating LINE webhook URL...
+powershell -NoProfile -ExecutionPolicy Bypass -File "%WORK%update-webhook.ps1"
+if errorlevel 1 (
+  echo WARN: Auto-update failed. Set webhook URL manually in LINE Developers Console.
+)
+
 echo Both services running in background. Close their windows to stop.
 echo.
 pause
