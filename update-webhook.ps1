@@ -58,15 +58,33 @@ if (-not $tunnelUrl) {
 $webhookUrl = "$tunnelUrl/webhook"
 Write-Host "Tunnel URL found: $webhookUrl"
 
-# --- 更新 LINE webhook ---
-try {
-    $body = '{"endpoint":"' + $webhookUrl + '"}'
-    Invoke-RestMethod -Uri "https://api.line.me/v2/bot/channel/webhook/endpoint" `
-        -Method PUT `
-        -Headers @{ Authorization = "Bearer $token"; "Content-Type" = "application/json" } `
-        -Body $body -ErrorAction Stop | Out-Null
-} catch {
-    Write-Host "ERROR: Failed to update webhook: $_" -ForegroundColor Red
+# --- 更新 LINE webhook（retry，因 tunnel 剛啟動時 Cloudflare 邊緣尚未就緒）---
+$body = '{"endpoint":"' + $webhookUrl + '"}'
+$maxRetries = 10
+$updated = $false
+
+for ($i = 1; $i -le $maxRetries; $i++) {
+    try {
+        Invoke-RestMethod -Uri "https://api.line.me/v2/bot/channel/webhook/endpoint" `
+            -Method PUT `
+            -Headers @{ Authorization = "Bearer $token"; "Content-Type" = "application/json" } `
+            -Body $body -ErrorAction Stop | Out-Null
+        $updated = $true
+        break
+    } catch {
+        $errMsg = $_.ToString()
+        if ($errMsg -match 'Invalid webhook endpoint URL') {
+            Write-Host "  Tunnel not ready yet (attempt $i/$maxRetries), retrying in 5s..."
+            Start-Sleep -Seconds 5
+        } else {
+            Write-Host "ERROR: Failed to update webhook: $errMsg" -ForegroundColor Red
+            exit 1
+        }
+    }
+}
+
+if (-not $updated) {
+    Write-Host "ERROR: LINE rejected webhook URL after $maxRetries attempts (tunnel never became reachable)" -ForegroundColor Red
     exit 1
 }
 
