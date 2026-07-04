@@ -34,7 +34,7 @@
 
 ## 注意事項
 
-- Port：預設 `PORT=3000`（`.env` 可改）；`C:\GitSource\PORT_REGISTRY.md` 中 3000 已登記給 `x-ai-news-researcher` — 同時啟動會衝突，啟動前查表確認
+- Port：**3000**（`.env` 可改），已登記於 `C:\GitSource\PORT_REGISTRY.md` — watchdog/restart/start.bat/tunnel 均寫死 3000，改 port 需同步全部運維 script
 - 必要 env vars（見 `.env.example`）：`LINE_CHANNEL_SECRET`、`LINE_CHANNEL_ACCESS_TOKEN`、`ALLOWED_USER_IDS`（必填，逗號分隔）、`WORK_DIR`、`RUN_TIMEOUT_MS`（僅 shell/git；claude/agy 用 PID polling 無上限）、`PORT`
 - 外部相依：`claude` CLI 與 `agy` CLI 需在本機可執行；`cloudflared`（tunnel）；`node-pty`（native module，Windows conpty）
 - 安全邊界：webhook signature 驗證 + UID 白名單雙重把關；白名單為空即拒絕啟動 — 不要繞過
